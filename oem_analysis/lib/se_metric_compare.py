@@ -53,11 +53,11 @@ __all__ = [
 ]
 
 #: Display order everywhere: legacy first (the original results), then the two new ones.
-METRICS = ("legacy_conformance_rate", "nonconformance_frequency", "remote_conformance_rate")
+METRICS = ("legacy_conformance_rate", "nonconformance_frequency", "required_response_rate")
 SHORT = {
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
-    "remote_conformance_rate": "remote",
+    "required_response_rate": "required response",
 }
 ZONES = ("A", "B", "C", "D")
 
@@ -88,7 +88,7 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str) -> pd.DataFrame:
         ["site_alias", "state", "is_three_phase", "change",
          f"{a}_verdict", f"{b}_verdict",
          "legacy_nonconformance_rate", "nonconformance_frequency",
-         "remote_nonconformance_rate", "voltage_exposure", "coverage",
+         "required_response_nonconformance_rate", "voltage_exposure", "coverage",
          "n_valid", "n_A"]
         + [f"failures_in_zone_{z}_%" for z in ZONES]
     )
@@ -276,7 +276,7 @@ def night_effect_on_solar_analytics(
             "median voltage exposure %": 100 * v.voltage_exposure.median(),
             "median non-conformance frequency %": 100 * v.nonconformance_frequency.median(),
             "frequency: conformant sites %": conf("nonconformance_frequency_verdict"),
-            "remote: conformant sites %": conf("remote_conformance_rate_verdict"),
+            "required response: conformant sites %": conf("required_response_rate_verdict"),
             "legacy: conformant sites %": conf("legacy_conformance_rate_verdict"),
         })
     a = runs["full day"]

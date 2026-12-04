@@ -307,7 +307,7 @@ def voltvar_site_day(
 # So the non-conformance frequency and the voltage exposure are taken over
 # (mostly daylight) reported intervals: both read HIGHER than they would with
 # night data, and night failures (e.g. voltage deadband offsets) are not seen.
-# The remote and legacy conformance rates use daytime intervals anyway and are not affected. 
+# The required response rate and the legacy conformance rate use daytime intervals anyway and are not affected. 
 # `coverage` (= valid / calendar intervals) is reported for every site-month so the limitation stays visible.
 
 
@@ -405,7 +405,7 @@ def voltvar_metrics(
 ) -> pd.DataFrame:
     """
     The three Volt-VAr metrics and site tags (non-conformance frequency with
-    voltage exposure, remote conformance rate, legacy conformance rate), from
+    voltage exposure, required response rate, legacy conformance rate), from
     voltvar_zone_counts via bms_sa_review.shared.vvar_metrics.
 
     by: 'site' (whole study period per site) or 'site_month'.
@@ -986,8 +986,8 @@ def voltvar_measures(
 
 
 MEASURES = {
-    "pct_intervals": ("% of assessable intervals", "every interval counts once"),
-    "pct_sites": ("% of sites over the 10% rule", "every site counts once"),
+    "pct_intervals": ("% of assessable intervals", ""),
+    "pct_sites": ("% of sites over the 10% rule", ""),
     "kvarh": ("Reactive energy shortfall (kVArh)", "size- and volume-weighted total"),
     "kvarh_per_kw_per_h": (
         "kVArh / kW / h",

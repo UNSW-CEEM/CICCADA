@@ -7,7 +7,7 @@ Produces `conformance_voltvar_zones_v2`: one row per
 so that every Volt-VAr metric is a sum of columns:
 
     nonconformance_frequency  (with voltage exposure)
-    remote_conformance_rate   (default)
+    required_response_rate   (default)
     legacy_conformance_rate   (the original Stage 2 headline, for back-comparison)
 
 The scoring is the shared SQL in `shared/vvar_sql.py` (the same fragments the

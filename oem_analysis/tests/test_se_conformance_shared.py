@@ -111,5 +111,5 @@ def test_metrics_report_coverage_and_tags():
     con, _, _ = _fake_con()
     m = SC.voltvar_metrics(con, CFG)
     assert m.coverage.between(0, 1).all() and m.coverage.median() < 0.8  # daylight only
-    for metric in ("nonconformance_frequency", "remote_conformance_rate", "legacy_conformance_rate"):
+    for metric in ("nonconformance_frequency", "required_response_rate", "legacy_conformance_rate"):
         assert m[f"{metric}_verdict"].isin(["conformant", "non-conformant", "not assessable"]).all()

@@ -12,7 +12,7 @@ Sources (keys of config.tables):
     "conformance_voltvar"        the original Stage 2 table: legacy
                                  conformance rate only, tol 4% only.
 
-Metrics: "remote_conformance_rate" (default), "nonconformance_frequency",
+Metrics: "required_response_rate" (default), "nonconformance_frequency",
 "legacy_conformance_rate".
 
 Zones: A response required (P >= 20%, V < 220 or > 240 V);

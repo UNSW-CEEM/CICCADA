@@ -101,13 +101,13 @@ def prepare_vvar_metrics(
     conformant, nonconformant, any_nonconformance), from fetch_vvar_zone_counts.
     All three metrics stay in the output (vvar_site_metrics columns).
 
-    metric: 'remote_conformance_rate' (default), 'nonconformance_frequency' or
+    metric: 'required_response_rate' (default), 'nonconformance_frequency' or
         'legacy_conformance_rate'.
     failure_definition: 'reduced' (default) or 'strict'.
     by: rows are summed to these keys first (default one row per site).
     metric_options: thresholds and minimums for conformance_metrics.
 
-    Sites 'not assessable' under the chosen metric (remote: fewer than 10 zone A
+    Sites 'not assessable' under the chosen metric (required response: fewer than 10 zone A
     intervals or no zone A day) are dropped, as min_intervals does in
     aggregate_sites; their number is in attrs['n_not_assessable'].
     """
@@ -122,9 +122,9 @@ def prepare_vvar_metrics(
     if metric == "nonconformance_frequency":
         num = sum(d[f"fail_{z}"] for z in "ABCD")
         den = d["n_valid"]
-    elif metric == "remote_conformance_rate":
+    elif metric == "required_response_rate":
         num = d["fail_A"] + d["fail_C"]
-        den = d["remote_denominator"]
+        den = d["required_response_denominator"]
     else:
         num = d["n_legacy_fail"]
         den = d["n_legacy_total"]
@@ -158,14 +158,14 @@ def vvar_metric_overview(site_metrics):
     pooled = {
         "nonconformance_frequency": (
             sum(site_metrics[f"fail_{z}"] for z in "ABCD"), site_metrics["n_valid"]),
-        "remote_conformance_rate": (
-            site_metrics["fail_A"] + site_metrics["fail_C"], site_metrics["remote_denominator"]),
+        "required_response_rate": (
+            site_metrics["fail_A"] + site_metrics["fail_C"], site_metrics["required_response_denominator"]),
         "legacy_conformance_rate": (
             site_metrics["n_legacy_fail"], site_metrics["n_legacy_total"]),
     }
     rows = []
     for metric in ("legacy_conformance_rate", "nonconformance_frequency",
-                   "remote_conformance_rate"):
+                   "required_response_rate"):
         c = metric_columns(metric)
         ok = site_metrics[c["assessable"]].astype(bool)
         num, den = pooled[metric]
@@ -181,9 +181,9 @@ def vvar_metric_overview(site_metrics):
     return pd.DataFrame(rows)
 
 
-def vvar_legacy_to_remote_steps(site_metrics, threshold=None):
+def vvar_legacy_to_required_response_steps(site_metrics, threshold=None):
     """
-    Why the remote conformance rate tags fewer sites conformant than the legacy
+    Why the required response rate tags fewer sites conformant than the legacy
     conformance rate: change one thing at a time, on the SAME sites (assessable
     under both), and report % of sites conformant and the pooled share.
 
@@ -195,14 +195,14 @@ def vvar_legacy_to_remote_steps(site_metrics, threshold=None):
     3 new categories  zone A failures under the rework categories / zone A
                       (e.g. wrong direction at 240-241.2 V is adverse)
     4 add zone C      + low power, voltage exposed failures, in numerator and
-                      denominator = remote conformance rate
+                      denominator = required response rate
     """
     from bms_sa_review.shared.ciccada_config import CONFORMANCE
 
-    threshold = CONFORMANCE["REMOTE_THRESHOLD"] if threshold is None else threshold
+    threshold = CONFORMANCE["REQUIRED_RESPONSE_THRESHOLD"] if threshold is None else threshold
     d = site_metrics[
         site_metrics["legacy_conformance_rate_assessable"].astype(bool)
-        & site_metrics["remote_conformance_rate_assessable"].astype(bool)
+        & site_metrics["required_response_rate_assessable"].astype(bool)
     ]
     steps = [
         ("1 legacy", "legacy failures / zones A + B (P >= 20%, any voltage)",
@@ -211,7 +211,7 @@ def vvar_legacy_to_remote_steps(site_metrics, threshold=None):
          d["n_legacy_fail"], d["n_A"]),
         ("3 new categories", "zone A failures (rework categories) / zone A",
          d["fail_A"], d["n_A"]),
-        ("4 add zone C = remote", "(zone A + zone C failures) / (zone A + zone C failures)",
+        ("4 add zone C = required response", "(zone A + zone C failures) / (zone A + zone C failures)",
          d["fail_A"] + d["fail_C"], d["n_A"] + d["fail_C"]),
     ]
     rows = []
