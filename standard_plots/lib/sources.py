@@ -575,7 +575,14 @@ def _vvar_sql_categories(tol: float) -> str:
     return vvar_sql_categories("Q", "S", tol)
 
 
-from shared.vvar_sql import LEGACY_FAILURES  # noqa: E402
+from shared.vvar_sql import LEGACY_FAILURES, MILESTONE3_FAILURES  # noqa: E402
+
+
+def _milestone3_sql(tol: float) -> str:
+    """Shared SELECT fragment: milestone3_category (see shared.vvar_sql)."""
+    from shared.vvar_sql import milestone3_sql_category
+
+    return milestone3_sql_category("V", "P", "Q", "S", tol)
 
 
 
@@ -603,7 +610,7 @@ def find_examples(
     Volt-VAr / Volt-Watt outcome, using the SAME rules as family A
     (bms_sa_review/shared: zones, accepted band, interval categories):
 
-      Volt-VAr   remote conformance rate for the day: failures in zone
+      Volt-VAr   required response rate for the day: failures in zone
                  "A - response required" plus failing zone "C - low power,
                  voltage exposed" intervals, over (zone A + failing zone C).
                  vv_n = zone A intervals (high OR low voltage, P >= 20%).
@@ -968,6 +975,10 @@ def category_counts(
         for c in VW_CATEGORIES
     ]
     legacy_fail = ", ".join(f"'{c}'" for c in LEGACY_FAILURES)
+    m3_fail = ", ".join(f"'{c}'" for c in MILESTONE3_FAILURES)
+    from shared.vvar_metrics import failure_categories as _fc
+
+    new_fail = ", ".join(f"'{c}'" for c in _fc("reduced"))
     cnt = ",\n           ".join(
         [
             "count(*) AS n_rows",
@@ -980,6 +991,15 @@ def category_counts(
             "count(DISTINCT CAST(t_aest AS DATE)) FILTER (WHERE valid AND zone = 'A') AS n_days_A",
             "count(*) FILTER (WHERE valid AND legacy_assessable) AS n_legacy_total",
             f"count(*) FILTER (WHERE valid AND legacy_category IN ({legacy_fail})) AS n_legacy_fail",
+            f"count(*) FILTER (WHERE valid AND milestone3_category IN ({m3_fail})) AS n_milestone3_fail",
+            # zone A, P > 80%: fails the new rules (full curve) but inside the Milestone #3 band
+            # (Figure 2.1 read as the circle sqrt(S^2 - P^2) at measured P, no P reduction)
+            f"count(*) FILTER (WHERE valid AND zone = 'A' AND abs(P) > 0.8 * S AND category IN ({new_fail}) "
+            f"AND milestone3_category = 'inside_band') AS n_m3_circle_pass",
+        ]
+        + [
+            f"count(*) FILTER (WHERE valid AND milestone3_category = '{c}') AS milestone3_{c}"
+            for c in ("adverse", "inactive", "significant_shortfall", "near_conformant", "surplus")
         ]
         + lc
         + vc
@@ -1008,7 +1028,7 @@ def category_counts(
         WHERE c.n_pv IN {n_pv} {"AND (" + keep_intervals + ")" if keep_intervals else ""}
     ),
     a AS (SELECT *, {_vvar_sql_columns(tol)}, {vw_max_p_sql('V', 'S')} AS p_max FROM j),
-    f AS (SELECT *, {_vvar_sql_categories(tol)}, {vw_case} AS vw_cat FROM a)
+    f AS (SELECT *, {_vvar_sql_categories(tol)}, {_milestone3_sql(tol)}, {vw_case} AS vw_cat FROM a)
     SELECT site_id, any_value(n_pv) AS n_pv,
            {cnt}
     FROM f GROUP BY site_id

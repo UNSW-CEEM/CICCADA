@@ -87,7 +87,7 @@ CONFORMANCE = {
     # Missing P or Q is DROPPED and counted (not scored as a pass, which a CASE ... ELSE 0 failure column does implicitly).
     "VALID_V_OPEN": (0.0, 300.0),
     "INTERVAL_MINUTES": 5,
-    # Remote conformance rate (option 3): a site/period is "not assessable" below these.
+    # Required response rate (option 3): a site/period is "not assessable" below these.
     # Lenient start values.
     # sensitivity planned.
     "MIN_ZONE_A_INTERVALS": 10,
@@ -117,24 +117,29 @@ CONFORMANCE = {
     # Non-conformance frequency: Which sites to fix first (operational view):
     ### Non-conformant intervals as a share of all daily intervals, counting failures anywhere: high or low voltage, deadband, and low power.
     ### Mainly for networks (but potentially also useful to OEMs and installers for targeting remote setting fixes).
-    # Remote conformance rate. Answering: Which inverters will respond when needed.
+    # Required response rate. Answering: Which inverters will respond when needed.
     ### Only intervals where the standard asks for a response and we can test it remotely (e.g. for Volt-VAr: P of at least 20% and voltage above 240 V or below 220 V).
     ### Deadband intervals are excluded (e.g. 220-240V for Volt-VAr).
     ### Low-power intervals are added only when they show a clear failure.
     ### Sites with too few of these intervals are reported as “not assessable” rather than as conformant.
     # legacy_conformance_rate = the Stage 2 / OEM headline used before the rework
     #   (P >= 20% at any voltage; voltage deadband intervals scored as passes).
+    # milestone3_conformance_rate = the original build behind the published
+    #   Milestone #3 results (all intervals; failures adverse + inactive +
+    #   significant shortfall; larger-edge Q_impact; Figure 2.1 circle above 80% P).
     "METRICS": (
         "nonconformance_frequency",
-        "remote_conformance_rate",
+        "required_response_rate",
         "legacy_conformance_rate",
+        "milestone3_conformance_rate",
     ),
-    "METRIC_DEFAULT": "remote_conformance_rate",
+    "METRIC_DEFAULT": "required_response_rate",
     # Site tags (conformant / non-conformant / not assessable), one per metric.
     # A site is conformant if its non-conforming share <= the metric's threshold.
     "FREQUENCY_THRESHOLD": 0.10,  # same 10% rule as the original analysis
-    "REMOTE_THRESHOLD": 0.10,
+    "REQUIRED_RESPONSE_THRESHOLD": 0.10,
     "LEGACY_THRESHOLD": 0.10,
+    "MILESTONE3_THRESHOLD": 0.10,  # the published Milestone #3 10% rule
     # Minimum valid intervals for a non-conformance frequency tag.
     # 0 = no minimum (matches the original analysis); raise for sensitivity.
     "FREQUENCY_MIN_VALID_INTERVALS": 0,

@@ -47,12 +47,14 @@ __all__ = [
     "plot_qv_metric_comparison",
 ]
 
-#: Display order everywhere: legacy first (the original results), then the two new ones.
-METRICS = ("legacy_conformance_rate", "nonconformance_frequency", "remote_conformance_rate")
+#: Display order everywhere: the published Milestone #3 method first, then the two new ones.
+#: (legacy_conformance_rate stays available: pass metrics=... to compare with it.)
+METRICS = ("milestone3_conformance_rate", "nonconformance_frequency", "required_response_rate")
 SHORT = {
+    "milestone3_conformance_rate": "Milestone #3",
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
-    "remote_conformance_rate": "remote",
+    "required_response_rate": "required response",
 }
 ZONES = ("A", "B", "C", "D")
 #: Column-friendly zone names (used in flip_table column names).
@@ -79,7 +81,7 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
                extra=()) -> pd.DataFrame:
     """
     One row per site: tag under metric `a` and `b`, a `change` label
-    ('legacy conformant -> remote non-conformant', ..., 'same: conformant', ...),
+    ('legacy conformant -> required response non-conformant', ..., 'same: conformant', ...),
     the three non-conforming shares, voltage exposure, coverage, and the share of
     the site's failures in each zone (failures_in_zone_<zone name>_%).
     `metrics`: one row per site with the conformance_metrics columns.
@@ -99,7 +101,7 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
     keep = (
         [key, *extra, "change", f"{a}_verdict", f"{b}_verdict",
          "legacy_nonconformance_rate", "nonconformance_frequency",
-         "remote_nonconformance_rate", "voltage_exposure", "coverage",
+         "required_response_nonconformance_rate", "voltage_exposure", "coverage",
          "n_valid", "n_A"]
         + [f"failures_in_zone_{ZONE_NAMES[z]}_%" for z in ZONES]
     )
@@ -138,8 +140,8 @@ def plot_metric_comparison_day(df, info, metrics=METRICS, tol=None, failure_defi
     One site-day, one column per metric. Top (shared): voltage and active
     power. Per column: the Q panel (accepted band; hatched = not counted by
     that metric; zone strip) and the outside-band bars with that metric's
-    count, rate and site tag. The band is identical in every column; only the
-    counting changes.
+    count, rate and site tag. The band is identical in every column except
+    Milestone #3 (Figure 2.1 circle above 80% P); otherwise only the counting changes.
     """
     day = A.prepare(df, info["rating_kva"], info)
     vvs = [A.assess_voltvar(day, m, tol, failure_definition) for m in metrics]
@@ -224,3 +226,4 @@ def plot_qv_metric_comparison(df, info, metrics=METRICS, tol=None, failure_defin
     )
     fig.subplots_adjust(top=0.84, bottom=0.1, left=0.05, right=0.98, wspace=0.08)
     return fig
+

@@ -29,7 +29,7 @@ Volt-Watt  above the ceiling (non-conformant), at or below the ceiling (conforma
 
 Site tags (unit="sites", C.3, and site_verdicts for family D)
 --------------------------------------------------------------
-metric= 'remote_conformance_rate' (default), 'nonconformance_frequency' or
+metric= 'required_response_rate' (default), 'nonconformance_frequency' or
 'legacy_conformance_rate', computed by shared.vvar_metrics.conformance_metrics: a
 site is conformant if its non-conforming share <= that metric's threshold (10%),
 'not assessable' below that metric's minimum. Voltage exposure is carried along.
@@ -194,7 +194,7 @@ def site_verdicts(
       vv_nc_share, vv_judged     non-conforming share and its denominator
       voltage_exposure           zone A intervals / valid intervals
 
-    metric: 'remote_conformance_rate' (default), 'nonconformance_frequency' or
+    metric: 'required_response_rate' (default), 'nonconformance_frequency' or
     'legacy_conformance_rate'. min_judged: minimum judged intervals for the
     Volt-Watt tag and for the legacy Volt-VAr tag (as before the rework).
     metric_options go to conformance_metrics (e.g. frequency_threshold=0.05,
@@ -207,7 +207,7 @@ def site_verdicts(
     cols = metric_columns(metric)
     judged = {
         "nonconformance_frequency": d["n_valid"],
-        "remote_conformance_rate": d["remote_denominator"],
+        "required_response_rate": d["required_response_denominator"],
         "legacy_conformance_rate": d.get("n_legacy_total"),
     }[metric]
     d["vv_metric"] = metric

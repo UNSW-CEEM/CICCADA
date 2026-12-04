@@ -133,7 +133,7 @@ def test_category_counts_match_shared_python(tmp_path, monkeypatch, tol):
     m = conformance_metrics(sql.reset_index())
     assert {
         "nonconformance_frequency_verdict",
-        "remote_conformance_rate_verdict",
+        "required_response_rate_verdict",
         "legacy_conformance_rate_verdict",
         "voltage_exposure",
     } <= set(m.columns)
@@ -161,7 +161,7 @@ def test_synthetic_counts_have_the_shared_columns():
     d, _ = sources.load_synthetic_category_counts()
     m = conformance_metrics(d)
     assert (
-        m["remote_conformance_rate_verdict"]
+        m["required_response_rate_verdict"]
         .isin(["conformant", "non-conformant", "not assessable"])
         .all()
     )

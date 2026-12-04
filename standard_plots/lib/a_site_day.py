@@ -41,10 +41,12 @@ Stage 2 and OEM pipelines:
   - 220-240 V         : voltage deadband, Q within +/-tol
 Zones: A response required | B sufficient power, voltage deadband |
 C low power, voltage exposed | D low power, voltage deadband.
-`metric=` picks which intervals count (the band never changes):
-  remote_conformance_rate (default)  zone A + failing zone C
+`metric=` picks which intervals count (the band changes only for Milestone #3):
+  required_response_rate (default)  zone A + failing zone C
   nonconformance_frequency           every valid interval
   legacy_conformance_rate            P >= 20% at any voltage (pre-rework headline)
+  milestone3_conformance_rate        every valid interval, original Milestone #3 build
+                                     (its own band above 80% P: Figure 2.1 circle)
 """
 
 from __future__ import annotations
@@ -76,7 +78,9 @@ from shared.as4777_curves import (  # noqa: E402
 from shared.ciccada_config import AS4777, CONFORMANCE  # noqa: E402
 from shared.vvar_metrics import (  # noqa: E402
     LEGACY_FAILURES,
+    MILESTONE3_FAILURES,
     conformance_metrics,
+    milestone3_band,
     failure_categories,
     metric_columns,
     score_intervals,
@@ -194,14 +198,20 @@ def prepare(df: pd.DataFrame, rating_kva: float, meta: dict | None = None) -> Si
 #: Display names of the three metrics (explicit, as in ciccada_config.CONFORMANCE).
 METRIC_LABELS = {
     "nonconformance_frequency": "Non-conformance frequency",
-    "remote_conformance_rate": "Remote conformance rate",
+    "required_response_rate": "Required response rate",
     "legacy_conformance_rate": "Legacy conformance rate",
+    "milestone3_conformance_rate": "Milestone #3 conformance rate",
 }
 #: What each metric leaves out (shaded "not counted" in the Q panel).
 NOT_COUNTED_REASON = {
     "nonconformance_frequency": None,
-    "remote_conformance_rate": "voltage deadband (zones B, D) and low-power passes (zone C)",
+    "required_response_rate": "voltage deadband (zones B, D) and low-power passes (zone C)",
     "legacy_conformance_rate": "low power, P < 20% (zones C, D)",
+    "milestone3_conformance_rate": None,
+}
+#: Band legend per metric (Milestone #3 reads Figure 2.1 differently above 80% P).
+BAND_NOTE = {
+    "milestone3_conformance_rate": "Fig. 2.1 at measured P; circle above 80% P",
 }
 
 
@@ -229,8 +239,8 @@ def assess_voltvar(
     outside the band (nc_pct). Q values in % of rating. The day's metric values
     (all three, from shared.vvar_metrics) are in .attrs["metrics"].
 
-    metric: 'remote_conformance_rate' (default), 'nonconformance_frequency' or
-    'legacy_conformance_rate'. The band drawn is the same for every metric; the
+    metric: 'required_response_rate' (default), 'nonconformance_frequency' or
+    'legacy_conformance_rate'. The band is the same for every metric except Milestone #3; the
     metric only decides which intervals count.
     """
     metric, tol, fdef = _options(metric, tol, failure_definition)
@@ -247,13 +257,17 @@ def assess_voltvar(
         index=day.t,
     )
     sc = score_intervals(frame, tol=tol)
-    q_lo, q_hi = vvar_band(sc.V, sc.P_kW, S, tol=tol)
+    if metric == "milestone3_conformance_rate":
+        q_lo, q_hi = milestone3_band(sc.V, sc.P_kW, S, tol=tol)
+    else:
+        q_lo, q_hi = vvar_band(sc.V, sc.P_kW, S, tol=tol)
     a = pd.DataFrame(index=day.t)
     a["q_req"] = vvar_required_q_np(sc.V, S) / S * 100
     a["q_min_final"] = q_lo / S * 100
     a["q_max_final"] = q_hi / S * 100
     a["q"] = sc.Q_kvar / S * 100
-    for c in ("valid", "zone", "category", "legacy_category", "legacy_assessable"):
+    for c in ("valid", "zone", "category", "legacy_category", "legacy_assessable",
+              "milestone3_category"):
         a[c] = sc[c].to_numpy()
     new_fail = a.category.isin(failure_categories(fdef)).to_numpy()
     legacy_fail = a.legacy_category.isin(LEGACY_FAILURES).to_numpy()
@@ -261,9 +275,12 @@ def assess_voltvar(
     zone = a.zone.to_numpy(object)
     if metric == "nonconformance_frequency":
         counted, fail = valid, new_fail
-    elif metric == "remote_conformance_rate":
+    elif metric == "required_response_rate":
         counted = valid & ((zone == "A") | ((zone == "C") & new_fail))
         fail = new_fail
+    elif metric == "milestone3_conformance_rate":
+        counted = valid
+        fail = a.milestone3_category.isin(MILESTONE3_FAILURES).to_numpy()
     else:
         counted, fail = valid & a.legacy_assessable.to_numpy(bool), legacy_fail
     a["counted"] = counted
@@ -287,33 +304,38 @@ def metric_summary(vv: pd.DataFrame) -> str:
     """One line for the selected metric, one for voltage exposure and zone counts."""
     m, metric = vv.attrs["metrics"], vv.attrs["metric"]
     pct = lambda x: "–" if pd.isna(x) else f"{100 * x:.1f}%"
+    # Every metric is reported the same way: the share of counted intervals that FAIL.
     if metric == "nonconformance_frequency":
         fails = int(sum(m[f"fail_{z}"] for z in ZONES))
         line = (
-            f"{METRIC_LABELS[metric]} {pct(m.nonconformance_frequency)} "
-            f"({fails} of {int(m.n_valid)} valid intervals fail; by zone "
+            f"{METRIC_LABELS[metric]}: {pct(m.nonconformance_frequency)} fail "
+            f"({fails} of {int(m.n_valid)} valid intervals; by zone "
             + "  ".join(f"{z} {int(m[f'fail_{z}'])}" for z in ZONES)
             + ")"
         )
-    elif metric == "remote_conformance_rate":
-        if not m.remote_conformance_rate_assessable:
+    elif metric == "required_response_rate":
+        if not m.required_response_rate_assessable:
             line = (
                 f"{METRIC_LABELS[metric]}: not assessable "
                 f"({int(m.n_A)} zone A intervals on {int(m.n_days_A)} day(s); "
                 f"minimum {int(m.min_zone_a_intervals)} on {int(m.min_zone_a_days)})"
             )
         else:
-            passes = int(m.remote_denominator - m.fail_A - m.fail_C)
+            fails = int(m.fail_A + m.fail_C)
             line = (
-                f"{METRIC_LABELS[metric]} {pct(m.remote_conformance_rate)} "
-                f"({passes} of {int(m.remote_denominator)} pass: zone A {int(m.n_A)} "
+                f"{METRIC_LABELS[metric]}: {pct(m.required_response_nonconformance_rate)} fail "
+                f"({fails} of {int(m.required_response_denominator)} counted: zone A {int(m.n_A)} "
                 f"+ failing zone C {int(m.fail_C)})"
             )
+    elif metric == "milestone3_conformance_rate":
+        line = (
+            f"{METRIC_LABELS[metric]}: {pct(m.milestone3_nonconformance_rate)} fail "
+            f"({int(m.n_milestone3_fail)} of {int(m.n_valid)} valid intervals)"
+        )
     else:
         line = (
-            f"{METRIC_LABELS[metric]} {pct(m.legacy_conformance_rate)} "
-            f"({int(m.n_legacy_total - m.n_legacy_fail)} of {int(m.n_legacy_total)} "
-            f"intervals with P ≥ 20% pass)"
+            f"{METRIC_LABELS[metric]}: {pct(m.legacy_nonconformance_rate)} fail "
+            f"({int(m.n_legacy_fail)} of {int(m.n_legacy_total)} intervals with P ≥ 20%)"
         )
     verdict = m[metric_columns(metric)["verdict"]]
     line2 = (
@@ -322,6 +344,8 @@ def metric_summary(vv: pd.DataFrame) -> str:
         + (
             "failures: legacy (adverse + inactive + significant shortfall)"
             if metric == "legacy_conformance_rate"
+            else "failures: Milestone #3 (adverse + inactive + significant shortfall)"
+            if metric == "milestone3_conformance_rate"
             else f"failures: {vv.attrs['failure_definition']}"
         )
     )
@@ -644,10 +668,9 @@ def panel_reactive_power(ax, day: SiteDay, vv: pd.DataFrame):
         "Sum of phases" if day.three_phase else "Q",
     )
     zone_handles = _zone_strip(ax, day, vv)
-    ax.set_ylim(
-        min(Q_RANGE[0], np.nanmin(day.q_phase_pct.to_numpy()) - 5),
-        max(Q_RANGE[1], np.nanmax(day.q_phase_pct.to_numpy()) + 8),
-    )
+    lo = min(Q_RANGE[0], np.nanmin(day.q_phase_pct.to_numpy()) - 5)
+    hi = max(Q_RANGE[1], np.nanmax(day.q_phase_pct.to_numpy()) + 8)
+    legend_loc = _q_legend_room(ax, day, vv, lo, hi)
     ax.set_ylabel("Reactive power\n(% of rating, + supply / − absorb)")
     _pct_axis(ax, day, "kvar", "Q")
     h, _ = ax.get_legend_handles_labels()
@@ -657,8 +680,9 @@ def panel_reactive_power(ax, day: SiteDay, vv: pd.DataFrame):
             alpha=0.25,
             edgecolor=C.REFERENCE["required"],
             ls="--",
-            label=f"Accepted band (curve ±{tol*100:.0f}%; Fig. 2.1 at measured P; "
-            "wide band below 20% P)",
+            label=f"Accepted band (curve ±{tol*100:.0f}%; "
+            + BAND_NOTE.get(metric, "Fig. 2.1 at measured P")
+            + "; wide band below 20% P)",
         ),
         Line2D(
             [],
@@ -678,7 +702,30 @@ def panel_reactive_power(ax, day: SiteDay, vv: pd.DataFrame):
                 label=f"Not counted in {METRIC_LABELS[metric].lower()}: {NOT_COUNTED_REASON[metric]}",
             )
         )
-    _legend(ax, handles=h + extra + zone_handles, fontsize=7, loc="lower left", ncol=2)
+    _legend(ax, handles=h + extra + zone_handles, fontsize=7, ncol=2, **legend_loc)
+
+
+#: Share of the Q panel's height kept free below the data for the legend.
+Q_LEGEND_ROOM = 0.30
+
+
+def _q_legend_room(ax, day: SiteDay, vv: pd.DataFrame, lo: float, hi: float) -> dict:
+    """
+    Keep the Q-panel legend at the bottom left, and widen the y-range downwards
+    so the legend sits below Q and the accepted band instead of on top of them.
+    Returns the legend placement keywords.
+    """
+    data = np.concatenate([
+        np.ravel(day.q_phase_pct.to_numpy(dtype=float)),
+        np.ravel(vv.q_min_final.to_numpy(dtype=float)),
+        np.ravel(vv.q_max_final.to_numpy(dtype=float)),
+    ])
+    d_lo = np.nanmin(data)
+    # the free strip below the data must be Q_LEGEND_ROOM of the panel height
+    need = Q_LEGEND_ROOM * (hi - d_lo) / (1 - Q_LEGEND_ROOM)
+    lo = min(lo, d_lo - need)
+    ax.set_ylim(lo, hi)
+    return {"loc": "lower left"}
 
 
 def panel_nc_voltvar(ax, day: SiteDay, vv: pd.DataFrame):
@@ -879,7 +926,7 @@ def plot_voltvar_day(
 ):
     """
     A.1 Volt-VAr: V -> P (20% gate) -> Q vs accepted band -> outside-band bars.
-    metric: 'remote_conformance_rate' (default), 'nonconformance_frequency' or
+    metric: 'required_response_rate' (default), 'nonconformance_frequency' or
     'legacy_conformance_rate'; it changes only which intervals count (shading
     and summary), not the band. tol / failure_definition: ciccada_config defaults.
     """

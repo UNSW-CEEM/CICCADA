@@ -54,7 +54,7 @@ VERDICT_LABELS = {
     "vv_ok": "Volt-VAr",
     "vw_ok": "Volt-Watt",
     "nonconformance_frequency_ok": "Volt-VAr, non-conformance frequency",
-    "remote_conformance_rate_ok": "Volt-VAr, remote conformance rate",
+    "required_response_rate_ok": "Volt-VAr, required response rate",
     "legacy_conformance_rate_ok": "Volt-VAr, legacy conformance rate",
 }
 VERDICT_SOURCE = {"passed": "net_meter", "pass_truth": "pv_circuit"}

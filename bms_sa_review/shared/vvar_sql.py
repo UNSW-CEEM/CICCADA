@@ -24,6 +24,7 @@ Columns added by vvar_sql_categories:
 """
 
 from shared.as4777_curves import (
+    q_cap_absorbing_sql,
     q_conformance_floor_absorbing_sql,
     vvar_band_sql,
     vvar_category_sql,
@@ -84,6 +85,38 @@ def vvar_sql_categories(q="Q", s="S", tol=0.04) -> str:
     return f"""
             {vvar_category_sql(q, 'q_req', 'q_lo', 'q_hi')} AS category,
             {legacy} AS legacy_category"""
+
+
+#: Milestone #3 failures as published (twin of vvar_metrics.MILESTONE3_FAILURES).
+MILESTONE3_FAILURES = ("adverse", "inactive", "significant_shortfall")
+
+
+def milestone3_sql_category(v="V", p="P", q="Q", s="S", tol=0.04) -> str:
+    """
+    SELECT-list fragment: milestone3_category, the original Milestone #3 build
+    (twin of vvar_metrics.milestone3_category). Needs q_req from vvar_sql_columns.
+    Not part of zone_count_sql: the Stage 2 table schema is unchanged.
+    """
+    qi = AS4777["QIMP"]
+    cap = q_cap_absorbing_sql(p, s)
+    hi = f"""(CASE WHEN q_req + {tol} * {s} < 0
+                    THEN greatest(q_req + {tol} * {s}, ({cap}) + {tol} * {s})
+                    ELSE q_req + {tol} * {s} END)"""
+    lo = f"""(CASE WHEN q_req - {tol} * {s} > 0
+                    THEN least(q_req - {tol} * {s}, -({cap}) - {tol} * {s})
+                    ELSE q_req - {tol} * {s} END)"""
+    r1, r2 = f"(abs({q}) / (abs({hi}) + 1e-9))", f"(abs({q}) / (abs({lo}) + 1e-9))"
+    sym = f"(({hi}) + ({lo}) = 0)"
+    impact = f"""(CASE WHEN {r1} <= {r2}
+                   THEN (CASE WHEN {sym} THEN 1 ELSE sign({hi}) * sign({q}) END) * {r1}
+                   ELSE (CASE WHEN {sym} THEN 1 ELSE sign({lo}) * sign({q}) END) * {r2} END)"""
+    return f"""
+            CASE WHEN {q} >= {lo} AND {q} <= {hi} THEN 'inside_band'
+                 WHEN {impact} <  {qi['thr1']} THEN 'adverse'
+                 WHEN {impact} <= {qi['thr2']} THEN 'inactive'
+                 WHEN {impact} <  {qi['thr3']} THEN 'significant_shortfall'
+                 WHEN {impact} <= {qi['thr4']} THEN 'near_conformant'
+                 ELSE 'surplus' END AS milestone3_category"""
 
 
 def zone_count_sql(valid="valid", day="day", with_days=True) -> str:
