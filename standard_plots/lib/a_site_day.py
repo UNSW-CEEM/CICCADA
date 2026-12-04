@@ -260,7 +260,10 @@ def assess_voltvar(
     if metric == "milestone3_conformance_rate":
         q_lo, q_hi = milestone3_band(sc.V, sc.P_kW, S, tol=tol)
     else:
-        q_lo, q_hi = vvar_band(sc.V, sc.P_kW, S, tol=tol)
+        q_lo, q_hi = vvar_band(
+            sc.V, sc.P_kW, S, tol=tol,
+            p_tol=sc["p_tol_vvar"].iloc[0], v_tol=sc["v_tol"].iloc[0],
+        )
     a = pd.DataFrame(index=day.t)
     a["q_req"] = vvar_required_q_np(sc.V, S) / S * 100
     a["q_min_final"] = q_lo / S * 100

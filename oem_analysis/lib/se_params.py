@@ -12,6 +12,7 @@ from oem_analysis.config import se_config as C
 __all__ = ["SEAnalysisConfig", "SEVoltVarParams", "CONFIG", "PARAMS", "describe"]
 
 _AS4777 = C.as4777()
+_CONF = C.conformance()
 
 #: Capacity bases available in this dataset. Nameplate is absent, so the tuple has
 #: one member -- but the axis is preserved so its absence is explicit.
@@ -43,6 +44,15 @@ class SEAnalysisConfig:
     #: nameplate; with none available this is re-anchored to s_99.
     tolerance_basis: str = "s_99"
     tolerance_fraction: float = _AS4777["TOL_FRAC"]
+    #: Volt-VAr active-power tolerance (fraction of the rating basis): the
+    #: Figure 2.1 capability is read at |P| - this. Same default as Solar
+    #: Analytics for now; OEM telemetry may justify a smaller value later.
+    p_tol_vvar_fraction: float = (
+        _CONF["P_TOL_DEFAULT"] if _CONF["APPLY_P_TOL_VVAR"] else 0.0
+    )
+    #: Volt-VAr voltage tolerance (fraction of 230 V). Same default as Solar
+    #: Analytics for now.
+    v_tol_fraction: float = _CONF["V_TOL_DEFAULT"]
 
     # --- measurement choices ----------------------------------------------
     #: Which phase voltage represents the site.
@@ -126,6 +136,10 @@ class SEAnalysisConfig:
             )
         if not 0.0 <= self.tolerance_fraction < 1.0:
             raise ValueError("tolerance_fraction must be in [0, 1)")
+        if not 0.0 <= self.p_tol_vvar_fraction <= 0.2:
+            raise ValueError("p_tol_vvar_fraction must be in [0, 0.2]")
+        if not 0.0 <= self.v_tol_fraction <= 0.05:
+            raise ValueError("v_tol_fraction must be in [0, 0.05]")
         if not 0.0 < self.site_nonconf_threshold <= 1.0:
             raise ValueError("site_nonconf_threshold must be in (0, 1]")
         if self.max_capacity_kva <= 0:

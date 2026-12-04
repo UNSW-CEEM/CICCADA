@@ -561,11 +561,21 @@ def _finish(df, site, site_id, date, source):
 # 5. Finding example site-days (local store)
 # =============================================================================
 # ---- shared Volt-VAr SQL (bms_sa_review/shared/vvar_sql.py) -----------------
-def _vvar_sql_columns(tol: float, p_tol_vvar: float = 0.0) -> str:
-    """Shared SELECT fragment on a relation with V, P, Q, S (see shared.vvar_sql)."""
+def _vvar_sql_columns(tol: float, p_tol_vvar=None, v_tol=None) -> str:
+    """
+    Shared SELECT fragment on a relation with V, P, Q, S (see shared.vvar_sql).
+    p_tol_vvar / v_tol: None = ciccada_config defaults (all tolerances on).
+    """
     from shared.vvar_sql import vvar_sql_columns
 
-    return vvar_sql_columns("V", "P", "Q", "S", tol, p_tol_vvar)
+    return vvar_sql_columns("V", "P", "Q", "S", tol, p_tol_vvar, v_tol)
+
+
+def _vvar_tols() -> tuple[float, float]:
+    """(p_tol_vvar, v_tol) used by the local scans (ciccada_config defaults)."""
+    from shared.as4777_curves import default_vvar_tols
+
+    return default_vvar_tols()
 
 
 def _vvar_sql_categories(tol: float) -> str:
@@ -1060,7 +1070,7 @@ def category_counts(
     out["month"] = month
     out["n_expected"] = expected_intervals(*map(int, month.split("-")))
     out["tol"] = tol
-    out["p_tol_vvar"] = 0.0
+    out["p_tol_vvar"], out["v_tol"] = _vvar_tols()
     print(f"{month}: {len(out):,} sites (tol {tol:.0%})")
     return out
 

@@ -69,19 +69,32 @@ AS4777 = {
 # CONFORMANCE-METRIC OPTIONS (Volt-VAr zones, tolerance, metrics)
 # ═══════════════════════════════════════════════════════════════════════════
 CONFORMANCE = {
-    # Table 2.5 measurement accuracy: +/-4% of S_rated for P and Q.
-    # Default 4% for EVERY dataset (incl. OEM inverter telemetry, for now).
-    # 0.0 = literal reading.
-    # One parameter sets the Q band edges, the low-power band and the deadband.
+    # Table 2.5 measurement accuracy (AS/NZS 4777.2:2020, Cl. 2.13):
+    #   Q and P: +/-4% of S_rated;  V: +/-1% of V_nominal (230 V -> 2.3 V).
+    # For Volt-VAr all three are ON by default and widen the accepted band:
+    #   V: the curve is evaluated over V +/- v_tol*V_NOMINAL; the lowest
+    #      required response sets the lower edge, the highest the upper edge.
+    #   P: the Figure 2.1 minimum capability is read at |P| - p_tol*S_rated,
+    #      which can only lower the lower edge (20-24% P also drops to low
+    #      power, zone C).
+    #   Q: the lower edge moves down and the upper edge up by tol*S_rated.
+    # Zones are always taken from the MEASURED V and P (except P tolerance,
+    # see above). Each tolerance can only widen the band.
+    # Q tol default 4% for EVERY dataset (incl. OEM inverter telemetry, for
+    # now). 0.0 = literal reading. Any value in [0, 0.2] can be run locally;
+    # TOL_OPTIONS are the values the Stage 2 (Athena) tables hold.
     "TOL_OPTIONS": (0.0, 0.04),
     "TOL_DEFAULT": 0.04,
-    # Active-power tolerance.
-    # Applied to Volt-Watt now.
-    # For Volt-VAr it is OFF by default; switch on with `apply_p_tol_vvar=True`,
-    ## which reads the20/60/80% capability boundaries at max(|P| - p_tol*S_rated, 0)
-    # (i.e. in the inverter's favour).
+    # Active-power tolerance: Volt-Watt ceiling + p_tol, and (when
+    # APPLY_P_TOL_VVAR) the Volt-VAr capability read at |P| - p_tol.
     "P_TOL_DEFAULT": 0.04,
-    "APPLY_P_TOL_VVAR": False,
+    "APPLY_P_TOL_VVAR": True,
+    # Voltage tolerance for Volt-VAr, as a fraction of V_NOMINAL.
+    # Not applied to Volt-Watt (yet).
+    "V_NOMINAL": 230.0,
+    "V_TOL_DEFAULT": 0.01,
+    # NOTE: the Stage 2 (Athena) zone tables were built with p_tol_vvar = 0
+    # and v_tol = 0. Results read from them are labelled with those columns.
     # Valid interval: V, P, Q and S_rated present, 0 < V < 300 V.
     # Same voltage range as the original Volt-VAr build (voltage > 0 and voltage < 300).
     # Missing P or Q is DROPPED and counted (not scored as a pass, which a CASE ... ELSE 0 failure column does implicitly).
@@ -97,6 +110,8 @@ CONFORMANCE = {
     #   PLUS voltage_deadband_violation (|Q| > tol while 220-240 V, zones B and D),
     #   which the current headline scores as a pass.
     # "strict" = reduced PLUS over_response (Q beyond the curve + tol).
+    # "literal" = strict PLUS near_conformant: every interval outside the
+    #   accepted band is a failure.
     "FAILURE_DEFINITIONS": {
         "reduced": (
             "adverse",
@@ -110,6 +125,14 @@ CONFORMANCE = {
             "significant_shortfall",
             "voltage_deadband_violation",
             "over_response",
+        ),
+        "literal": (
+            "adverse",
+            "inactive",
+            "significant_shortfall",
+            "voltage_deadband_violation",
+            "over_response",
+            "near_conformant",
         ),
     },
     "FAILURE_DEFINITION_DEFAULT": "reduced",

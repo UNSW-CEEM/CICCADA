@@ -193,7 +193,7 @@ def _select_sql(
             day_aest AS d
         FROM site s CROSS JOIN tols
     ),
-    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', 'tol', p_tol_vvar)} FROM flagged),
+    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', 'tol', p_tol_vvar, v_tol=0.0)} FROM flagged),
     b AS (SELECT *, {vvar_sql_categories('Q', 'S', 'tol')} FROM a)
 
     -- Column order must match create_table_sql() (positional INSERT).

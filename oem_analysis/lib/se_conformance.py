@@ -321,10 +321,11 @@ def voltvar_zone_counts(
     same column names as bms_sa_review.shared.vvar_metrics.zone_counts, so
     ``vvar_metrics.conformance_metrics(counts)`` gives all three metrics and the
     site tags. Also n_missing_*, n_expected (calendar days x 288), state,
-    is_three_phase, tol, p_tol_vvar.
+    is_three_phase, tol, p_tol_vvar, v_tol.
 
     tol: fraction of the rating basis (default config.tolerance_fraction, 4%;
-    0.0 for the literal reading).
+    0.0 for the literal reading). P and V tolerances come from
+    config.p_tol_vvar_fraction and config.v_tol_fraction.
     """
     from bms_sa_review.shared.ciccada_config import CONFORMANCE
     from bms_sa_review.shared.vvar_sql import (
@@ -335,6 +336,8 @@ def voltvar_zone_counts(
 
     config = config.validate() if config else se_params.CONFIG.validate()
     tol = config.tolerance_fraction if tol is None else tol
+    p_tol_vvar = config.p_tol_vvar_fraction
+    v_tol = config.v_tol_fraction
     if config.tolerance_basis != config.rating_basis:
         raise ValueError(
             "voltvar_zone_counts takes the tolerance as a fraction of the rating "
@@ -367,7 +370,7 @@ def voltvar_zone_counts(
                 AND S > 0) AS valid
         FROM data
     ),
-    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', tol)} FROM flagged),
+    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', tol, p_tol_vvar, v_tol)} FROM flagged),
     b AS (SELECT *, {vvar_sql_categories('Q', 'S', tol)} FROM a)
     SELECT site_alias, month,
            any_value(state)                AS state,
@@ -387,7 +390,8 @@ def voltvar_zone_counts(
     days = pd.to_datetime(out["month"] + "-01").dt.days_in_month
     out["n_expected"] = days * 24 * 60 // CONFORMANCE["INTERVAL_MINUTES"]
     out["tol"] = tol
-    out["p_tol_vvar"] = 0.0
+    out["p_tol_vvar"] = p_tol_vvar
+    out["v_tol"] = v_tol
     out["rating_basis"] = config.rating_basis
     out["voltage_aggregation"] = config.voltage_aggregation
     out["reactive_orientation"] = config.reactive_orientation

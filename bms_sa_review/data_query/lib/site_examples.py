@@ -78,8 +78,18 @@ def scan_month(month: str, tol: float | None = None, site_ids=None, n_parts: int
         tag = "all" if site_ids is None else f"n{len(site_ids)}_{sum(map(int, site_ids)) % 100000}"
         cache = Path(cache_dir) / f"site_examples_counts_{month}_tol{int(round(tol * 100))}_{tag}.parquet"
     counts = pd.read_parquet(cache) if cache is not None and cache.exists() else None
-    if counts is not None and "n_m3_circle_pass" not in counts.columns:
-        counts = None  # cache from an older version: rebuild
+    if counts is not None:
+        from shared.as4777_curves import default_vvar_tols
+
+        p_tol_vvar, v_tol = default_vvar_tols()
+        stale = (
+            "n_m3_circle_pass" not in counts.columns
+            or "v_tol" not in counts.columns
+            or not np.isclose(counts["v_tol"].iloc[0], v_tol)
+            or not np.isclose(counts["p_tol_vvar"].iloc[0], p_tol_vvar)
+        )
+        if stale:
+            counts = None  # cache from an older version or other tolerances: rebuild
     if counts is None:
         if site_ids is None:
             meta = pd.read_parquet(S.local_store_dir() / "ami_site_metadata.parquet")

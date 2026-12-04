@@ -13,7 +13,7 @@ reactive power and rating columns (kW / kvar, generator convention):
     b AS (SELECT *, {vvar_sql_categories(q, s, tol)} FROM a)
 
 Columns added by vvar_sql_columns:
-    q_req, q_lo, q_hi      required Q and the accepted band
+    q_req, q_lo, q_hi      required Q (at measured V) and the accepted band
     zone                   'A' / 'B' / 'C' / 'D' (as4777_curves.ZONE_LABELS)
     q_cap_legacy           Figure 2.1 floor used by the legacy band
     legacy_assessable      |P| >= 20% of rating (legacy denominator)
@@ -27,6 +27,7 @@ from shared.as4777_curves import (
     q_cap_absorbing_sql,
     q_conformance_floor_absorbing_sql,
     vvar_band_sql,
+    default_vvar_tols,
     vvar_category_sql,
     vvar_required_q_sql,
     vvar_zone_sql,
@@ -48,9 +49,17 @@ LEGACY_CATEGORIES = (
 )
 
 
-def vvar_sql_columns(v="V", p="P", q="Q", s="S", tol=0.04, p_tol_vvar=0.0) -> str:
-    """SELECT-list fragment: q_req, q_lo, q_hi, zone, q_cap_legacy, legacy_assessable."""
-    q_min, q_max = vvar_band_sql(v, p, s, tol=tol, p_tol=p_tol_vvar)
+def vvar_sql_columns(
+    v="V", p="P", q="Q", s="S", tol=0.04, p_tol_vvar=None, v_tol=None
+) -> str:
+    """
+    SELECT-list fragment: q_req, q_lo, q_hi, zone, q_cap_legacy, legacy_assessable.
+
+    p_tol_vvar / v_tol: None = ciccada_config defaults (as4777_curves.default_vvar_tols).
+    Pass 0.0 to switch either off (the Stage 2 tables use 0.0 for both).
+    """
+    p_tol_vvar, v_tol = default_vvar_tols(p_tol_vvar, v_tol)
+    q_min, q_max = vvar_band_sql(v, p, s, tol=tol, p_tol=p_tol_vvar, v_tol=v_tol)
     pmin = AS4777["QCAP"]["P_MIN"]
     return f"""
             {vvar_required_q_sql(v, s)} AS q_req,

@@ -103,7 +103,7 @@ def prepare_vvar_metrics(
 
     metric: 'required_response_rate' (default), 'nonconformance_frequency' or
         'legacy_conformance_rate'.
-    failure_definition: 'reduced' (default) or 'strict'.
+    failure_definition: 'reduced' (default), 'strict' or 'literal'.
     by: rows are summed to these keys first (default one row per site).
     metric_options: thresholds and minimums for conformance_metrics.
 

@@ -259,7 +259,8 @@ def fetch_vvar_zone_counts(aq, config, tol=None, by=("site_id", "year")):
         database=config.database,
     )
     out["tol"] = tol
-    out["p_tol_vvar"] = 0.0
+    out["p_tol_vvar"] = 0.0  # Stage 2 tables: built without P or V tolerance
+    out["v_tol"] = 0.0
     return out
 
 

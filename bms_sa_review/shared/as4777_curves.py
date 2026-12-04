@@ -11,7 +11,7 @@ Sign convention (generator convention, AS/NZS 4777.2 Fig 3.2):
 import math
 
 import numpy as np
-from shared.ciccada_config import AS4777
+from shared.ciccada_config import AS4777, CONFORMANCE
 
 # ---------------------------------------------------------------------------
 # Pull set-points once
@@ -20,6 +20,7 @@ _VV = AS4777["VVAR"]  # V1..V4, Q1, Q4
 _VW = AS4777["VW"]  # V1, V2, P2
 _TOL = AS4777["TOL_FRAC"]  # i.e. 0.04
 _QC = AS4777["QCAP"]  # From AS477.2.2020 Figure 2.1.
+_VNOM = CONFORMANCE["V_NOMINAL"]
 
 
 # ===========================================================================
@@ -398,7 +399,7 @@ VVAR_CATEGORIES = (
     "adverse",  # wrong direction
     "inactive",  # ~no response
     "significant_shortfall",  # responded, well short of the band
-    "near_conformant",  # just short of the band (not a failure)
+    "near_conformant",  # just short of the band (a failure only under "literal")
     "over_response",  # beyond the curve + tol
     "voltage_deadband_violation",  # zones B/D: |Q| > tol
 )
@@ -482,31 +483,62 @@ def vvar_zone(v, p, s_rated, p_tol=0.0):
     return zone
 
 
-def vvar_band(v, p, s_rated, tol=_TOL, p_tol=0.0):
+def default_vvar_tols(p_tol_vvar=None, v_tol=None):
+    """
+    (p_tol_vvar, v_tol) for Volt-VAr, filling None from ciccada_config:
+    p_tol_vvar = P_TOL_DEFAULT if APPLY_P_TOL_VVAR else 0; v_tol = V_TOL_DEFAULT.
+    """
+    if p_tol_vvar is None:
+        p_tol_vvar = (
+            CONFORMANCE["P_TOL_DEFAULT"] if CONFORMANCE["APPLY_P_TOL_VVAR"] else 0.0
+        )
+    if v_tol is None:
+        v_tol = CONFORMANCE["V_TOL_DEFAULT"]
+    return float(p_tol_vvar), float(v_tol)
+
+
+def _lower_edge(curve, floor, t):
+    """Lower band edge (signed) for a curve value; non-decreasing in curve."""
+    return np.where(curve > 0, np.minimum(curve, floor) - t, curve - t)
+
+
+def _upper_edge(curve, floor, t):
+    """Upper band edge (signed) for a curve value; non-decreasing in curve."""
+    return np.where(curve < 0, -np.minimum(-curve, floor) + t, curve + t)
+
+
+def vvar_band(v, p, s_rated, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """
     Accepted Q band (q_min, q_max) under the agreed rules.
 
         curve < 0 (absorbing, V > 240): [curve - t,  -min(|curve|, floor) + t]
         curve > 0 (supplying, V < 220): [min(curve, floor) - t,  curve + t]
         curve = 0 (deadband)          : [-t, +t]
-    with t = tol * S_rated and floor = q_floor_mag(P).
+    with t = tol * S_rated and floor = q_floor_mag(P - p_tol).
 
     Below 20% P floor = 0, which gives the low-power wide band
     [curve - t, +t] (absorbing side). Note: the Stage 2 builder's clamp gives
     curve + t (not +t) as the upper edge when |curve| < t at low power.
     This function follows the low-power rule (wrong direction only by more than t).
+
+    v_tol (fraction of V_NOMINAL): the voltage reading may be off by
+    dv = v_tol * V_NOMINAL. Both edges are non-decreasing in the (signed)
+    curve, and the curve is non-increasing in V, so the widest band over
+    [V - dv, V + dv] is
+        q_min = lower edge at curve(V + dv),  q_max = upper edge at curve(V - dv).
+    v_tol = 0 gives the band at the measured V.
     """
     s = _arr(s_rated)
-    curve = vvar_required_q_np(v, s)
+    v = _arr(v)
+    dv = float(v_tol) * _VNOM
     floor = q_floor_mag(p, s, p_tol)
     t = tol * s
-    req = np.minimum(np.abs(curve), floor)
-    q_min = np.where(curve > 0, req - t, curve - t)
-    q_max = np.where(curve < 0, -req + t, curve + t)
+    q_min = _lower_edge(vvar_required_q_np(v + dv, s), floor, t)
+    q_max = _upper_edge(vvar_required_q_np(v - dv, s), floor, t)
     return q_min, q_max
 
 
-def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
+def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, v_tol=0.0, eps=1e-9):
     """
     One category per interval (object array, None where any input is missing).
 
@@ -521,6 +553,8 @@ def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
           thr1 <= r <= thr2  -> 'inactive'
           thr2 <  r <  thr3  -> 'significant_shortfall'
           r >= thr3          -> 'near_conformant'
+    The category's direction (curve sign) is taken at the MEASURED V; the
+    band is widened by tol, p_tol and v_tol (see vvar_band).
     Where the band does not cross zero this is identical to the existing
     nearest-edge Q_impact buckets. It differs only where the band crosses zero
     (low power, 240-241.2 V at 4%), where the old Q_impact labels a wrong-
@@ -529,7 +563,7 @@ def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
     q = _arr(q)
     s = _arr(s_rated)
     curve = vvar_required_q_np(v, s)
-    q_min, q_max = vvar_band(v, p, s, tol, p_tol)
+    q_min, q_max = vvar_band(v, p, s, tol, p_tol, v_tol)
     d = np.sign(curve)
     with np.errstate(invalid="ignore", divide="ignore"):
         in_band = (q >= q_min - eps) & (q <= q_max + eps)
@@ -634,14 +668,17 @@ def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0):
         END""".strip()
 
 
-def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0):
+def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """SQL twin of vvar_band(): returns (q_min_sql, q_max_sql)."""
-    curve = f"({vvar_required_q_sql(v_col, s_col)})"
+    dv = float(v_tol) * _VNOM
+    v_hi = f"({v_col} + {dv})" if dv else v_col
+    v_lo = f"({v_col} - {dv})" if dv else v_col
+    c_hi = f"({vvar_required_q_sql(v_hi, s_col)})"  # curve at V + dv
+    c_lo = f"({vvar_required_q_sql(v_lo, s_col)})"  # curve at V - dv
     floor = f"({q_floor_mag_sql(p_col, s_col, p_tol)})"
     t = f"{tol} * {s_col}"
-    req = f"least(abs({curve}), {floor})"
-    q_min = f"CASE WHEN {curve} > 0 THEN {req} - {t} ELSE {curve} - {t} END"
-    q_max = f"CASE WHEN {curve} < 0 THEN -{req} + {t} ELSE {curve} + {t} END"
+    q_min = f"CASE WHEN {c_hi} > 0 THEN least({c_hi}, {floor}) - {t} ELSE {c_hi} - {t} END"
+    q_max = f"CASE WHEN {c_lo} < 0 THEN -least(-{c_lo}, {floor}) + {t} ELSE {c_lo} + {t} END"
     return q_min, q_max
 
 

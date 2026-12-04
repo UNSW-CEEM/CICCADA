@@ -411,6 +411,14 @@ def as4777():
     return AS4777
 
 
+def conformance():
+    """Return the conformance-metric options dict from the shared CICCADA config."""
+    bootstrap_sys_path()
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    return CONFORMANCE
+
+
 def describe_conventions():
     """
     The sign, unit and time conventions, as a DataFrame.

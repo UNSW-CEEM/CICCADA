@@ -77,8 +77,13 @@ def _check_tol(tol, name="tol"):
     return float(tol)
 
 
+#: Tolerance columns carried by scored frames and counts (v_tol may be absent
+#: in older caches and Stage 2 results).
+TOL_COLUMNS = ("tol", "p_tol_vvar", "v_tol")
+
+
 def failure_categories(failure_definition):
-    """Categories counted as failures for 'reduced' or 'strict'."""
+    """Categories counted as failures for 'reduced', 'strict' or 'literal'."""
     try:
         cats = CONFORMANCE["FAILURE_DEFINITIONS"][failure_definition]
         unknown = set(cats) - set(VVAR_CATEGORIES)
@@ -233,6 +238,7 @@ def score_intervals(
     tol=CONFORMANCE["TOL_DEFAULT"],
     p_tol=CONFORMANCE["P_TOL_DEFAULT"],
     apply_p_tol_vvar=CONFORMANCE["APPLY_P_TOL_VVAR"],
+    v_tol=CONFORMANCE["V_TOL_DEFAULT"],
     key=None,
     with_legacy=True,
     with_milestone3=True,
@@ -245,6 +251,7 @@ def score_intervals(
     tol = _check_tol(tol)
     p_tol = _check_tol(p_tol, "p_tol")
     p_tol_vvar = p_tol if apply_p_tol_vvar else 0.0
+    v_tol = _check_tol(v_tol, "v_tol")
 
     out = df.copy()
     n_dup = 0
@@ -279,7 +286,7 @@ def score_intervals(
     if valid.any():
         zone[valid] = vvar_zone(V[valid], P[valid], S[valid], p_tol_vvar)
         cat[valid] = vvar_category(
-            Q[valid], V[valid], P[valid], S[valid], tol, p_tol_vvar
+            Q[valid], V[valid], P[valid], S[valid], tol, p_tol_vvar, v_tol
         )
     out["zone"] = zone
     out["category"] = cat
@@ -302,6 +309,7 @@ def score_intervals(
 
     out["tol"] = tol
     out["p_tol_vvar"] = p_tol_vvar
+    out["v_tol"] = v_tol
     out.attrs["n_duplicates_dropped"] = n_dup
     return out
 
@@ -323,7 +331,7 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
     Columns:
     n_rows, n_valid, n_missing_v, n_v_out_of_range, n_missing_p,
     n_missing_q, n_missing_rating, n_A..n_D, n_{zone}_{category},
-    n_days_A, n_legacy_total, n_legacy_fail, tol, p_tol_vvar.
+    n_days_A, n_legacy_total, n_legacy_fail, tol, p_tol_vvar, v_tol.
     """
     by = list(by)
     if day_col not in scored.columns:
@@ -331,7 +339,7 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
             f"zone_counts needs a local-day column ({day_col!r}) to count "
             "distinct zone A days; pass day_col= or add one."
         )
-    for col in ("tol", "p_tol_vvar"):
+    for col in [c for c in TOL_COLUMNS if c in scored.columns]:
         if scored[col].nunique() > 1:
             raise ValueError(f"scored frame mixes several {col} values")
 
@@ -383,21 +391,22 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
             .reindex(out.index, fill_value=0)
         )
 
-    out["tol"] = scored["tol"].iloc[0] if len(scored) else np.nan
-    out["p_tol_vvar"] = scored["p_tol_vvar"].iloc[0] if len(scored) else np.nan
+    for col in [c for c in TOL_COLUMNS if c in scored.columns]:
+        out[col] = scored[col].iloc[0] if len(scored) else np.nan
     return out.reset_index()
 
 
 def sum_counts(counts, by=("site_id",)):
     """Add zone_counts() rows up to coarser groups (e.g. site over all months)."""
     by = list(by)
-    for col in ("tol", "p_tol_vvar"):
+    tols = [c for c in TOL_COLUMNS if c in counts.columns]
+    for col in tols:
         if counts[col].nunique() > 1:
             raise ValueError(f"cannot add counts with different {col} values")
     num = [c for c in counts.columns if c.startswith("n_")]
     out = counts.groupby(by, dropna=False)[num].sum().reset_index()
-    out["tol"] = counts["tol"].iloc[0]
-    out["p_tol_vvar"] = counts["p_tol_vvar"].iloc[0]
+    for col in tols:
+        out[col] = counts[col].iloc[0]
     return out
 
 
