@@ -116,7 +116,9 @@ def voltvar_interval_sql(
     config.v_tol_fraction (V); zone rule from ciccada_config.
 
     The output keeps the columns every downstream function reads:
-    ``capability_assessable`` (zones A and B: sufficient power, any voltage),
+    ``capability_assessable`` (the REQUIRED RESPONSE RATE population: every
+    zone A timestamp plus failing zone C timestamps; historical name kept),
+    ``zone_A`` and ``freq_fail`` (NON-CONFORMANCE FREQUENCY failures, any zone),
     ``Q_min_final`` / ``Q_max_final`` (the band), ``Q_impact``, and the
     distance-to-band buckets in Q_CATEGORIES (Q_major_surplus = over-response,
     Q_deadband_violation = outside 0 +/- Q tol where no response is required).
@@ -134,7 +136,17 @@ def voltvar_interval_sql(
 
     from bms_sa_review.shared.ciccada_config import CONFORMANCE
     from bms_sa_review.shared.as4777_curves import vvar_category_sql
+    from bms_sa_review.shared.vvar_metrics import (
+        failure_categories,
+        frequency_failure_categories,
+    )
     from bms_sa_review.shared.vvar_sql import vvar_sql_columns
+
+    fdef = CONFORMANCE["FAILURE_DEFINITION_DEFAULT"]
+    reduced = ", ".join(f"'{c}'" for c in failure_categories(fdef))
+    freq = ", ".join(
+        f"'{c}'" for c in frequency_failure_categories(fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"])
+    )
 
     config = config.validate()
     params = params.validate()
@@ -191,20 +203,33 @@ def voltvar_interval_sql(
     categorised AS (
         SELECT *,
                {category} AS category,
-               CASE WHEN zone IN ('A', 'B') THEN 1 ELSE 0 END AS capability_assessable,
+               q_req AS Q_voltvar_req
+        FROM banded
+    ),
+    counted AS (
+        SELECT *,
+               -- REQUIRED RESPONSE RATE population: every zone A timestamp
+               -- (a response is required whatever the measurement errors) plus
+               -- zone C timestamps that fail (low power, wrong direction or
+               -- over-response). Kept under the historical column name.
+               CASE WHEN zone = 'A' OR (zone = 'C' AND category IN ({reduced}))
+                    THEN 1 ELSE 0 END AS capability_assessable,
+               CASE WHEN zone = 'A' THEN 1 ELSE 0 END AS zone_A,
+               -- NON-CONFORMANCE FREQUENCY failure (any zone, day or night)
+               CASE WHEN category IN ({freq}) THEN 1 ELSE 0 END AS freq_fail,
                q_req AS Q_voltvar,
                q_lo  AS Q_min_final,
                q_hi  AS Q_max_final
-        FROM banded
+        FROM categorised
     ),
     q_impact AS (
-        SELECT *, ({q_impact}) AS Q_impact FROM categorised
+        SELECT *, ({q_impact}) AS Q_impact FROM counted
     ),
     classified AS (
         SELECT
             site_alias, ts_aest, P_kW, Q_kvar, V, is_three_phase, state,
             rating_capacity, empirical_limit, derating_active,
-            capability_assessable, zone, category, Q_voltvar,
+            capability_assessable, zone_A, freq_fail, zone, category, Q_voltvar,
             Q_impact, Q_min_final, Q_max_final,
             {buckets},
             -- Apparent-limit symptom (Method A seed): a PHYSICAL test on measured
@@ -348,6 +373,7 @@ def legacy_voltvar_interval_sql(
             site_alias, ts_aest, P_kW, Q_kvar, V, is_three_phase, state,
             rating_capacity, empirical_limit, derating_active,
             capability_assessable, Q_impact, Q_min_final, Q_max_final,
+            capability_assessable AS zone_A, 0 AS freq_fail,
             {buckets},
             -- Apparent-limit symptom (Method A seed). Deliberately driven by the
             -- empirical limit, not the rating basis, and confined to the band
@@ -395,6 +421,8 @@ def voltvar_site_day(
                count(*)                                     AS all_intervals_count,
                sum(exposed)                                 AS exposed_count,
                sum(capability_assessable)                   AS total_count,
+               sum(zone_A)                                  AS zone_a_count,
+               sum(freq_fail)                               AS freq_fail_count,
                -- capability_assessable is NOT gated on exposed (Q buckets score
                -- against the full assessable population, by design see
                -- total_count's other uses). This column is the AND of the two,
@@ -639,6 +667,8 @@ def voltvar_site_table(
         all_intervals=("all_intervals_count", "sum"),
         exposed_intervals=("exposed_count", "sum"),
         assessable_intervals=("total_count", "sum"),
+        zone_a_intervals=("zone_a_count", "sum"),
+        freq_fail_intervals=("freq_fail_count", "sum"),
         curtailment_eligible=("curtailment_eligible_count", "sum"),
         derating_intervals=("derating_count", "sum"),
         **{c: (c, "sum") for c in cat_cols},
@@ -655,9 +685,22 @@ def voltvar_site_table(
         per_site.reduced_nonconf_count, per_site.assessable_intervals
     )
 
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    # required response rate (headline 1)
     per_site["verdict"] = _verdict(
         per_site.pct_reduced_nonconf / 100.0,
-        per_site.assessable_intervals,
+        per_site.zone_a_intervals.where(
+            per_site.zone_a_intervals >= CONFORMANCE["MIN_ZONE_A_INTERVALS"], 0),
+        config.site_nonconf_threshold,
+        empty_label="not assessable",
+    )
+    # non-conformance frequency (headline 2)
+    per_site["pct_frequency_fail"] = _pct(per_site.freq_fail_intervals, per_site.all_intervals)
+    per_site["frequency_verdict"] = _verdict(
+        per_site.pct_frequency_fail / 100.0,
+        per_site.all_intervals.where(
+            per_site.all_intervals >= CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"], 0),
         config.site_nonconf_threshold,
         empty_label="not assessable",
     )
@@ -684,8 +727,11 @@ def voltvar_site_table(
             "all_intervals",
             "exposed_intervals",
             "assessable_intervals",
+            "zone_a_intervals",
             "verdict",
             "pct_reduced_nonconf",
+            "frequency_verdict",
+            "pct_frequency_fail",
         ]
         + [f"pct_{c}" for c in Q_CATEGORIES]
         + ["curtailment_eligible", "derating_intervals"]
@@ -757,6 +803,12 @@ def voltvar_breakdown(
         how="left",
     )
     site_pct = _site_share(verdicts, by)
+    # second headline: non-conformance frequency verdicts, same layout
+    freq_pct = _site_share(
+        verdicts.drop(columns="verdict").rename(columns={"frequency_verdict": "verdict"}), by
+    ).drop(columns="n_sites")
+    freq_pct.columns = [by] + [c.replace("pct_sites_", "pct_sites_freq_") for c in freq_pct.columns[1:]]
+    site_pct = site_pct.merge(freq_pct, on=by, how="left")
 
     cat_cols = [f"{c}_count" for c in Q_CATEGORIES]
     grouped = (
@@ -764,10 +816,13 @@ def voltvar_breakdown(
         .agg(
             n_sites=("site_alias", "nunique"),
             assessable_intervals=("total_count", "sum"),
+            valid_intervals=("all_intervals_count", "sum"),
+            freq_fail_intervals=("freq_fail_count", "sum"),
             **{c: (c, "sum") for c in cat_cols},
         )
         .reset_index()
     )
+    grouped["pct_frequency_fail"] = _pct(grouped.freq_fail_intervals, grouped.valid_intervals)
 
     for cat in Q_CATEGORIES:
         grouped[f"pct_{cat}"] = _pct(
@@ -781,7 +836,7 @@ def voltvar_breakdown(
     keep = (
         [by, "n_sites", "assessable_intervals"]
         + [f"pct_{c}" for c in Q_CATEGORIES]
-        + ["pct_reduced_nonconf"]
+        + ["pct_reduced_nonconf", "valid_intervals", "pct_frequency_fail"]
     )
     out = grouped[keep]
     # Ordered dimensions (capacity_band) sort by the dimension itself; unordered
@@ -867,6 +922,10 @@ def voltvar_summary(site_day: pd.DataFrame, by_cohort: bool = True) -> pd.DataFr
 
     reduced_cols = [f"{c}_count" for c in REDUCED_NONCONF]
     frame["reduced_nonconf_count"] = frame[reduced_cols].sum(axis=1)
+    # Q-bucket percentages below use the REQUIRED RESPONSE RATE population
+    # (zone A + failing zone C); reduced_nonconf_pct is the fleet-level
+    # required response failure share. frequency_fail_pct_of_valid is the
+    # second headline (strict failures / every valid interval).
 
     rows = []
     for key, group in frame.groupby(keys) if keys else [((), frame)]:
@@ -896,9 +955,8 @@ def voltvar_summary(site_day: pd.DataFrame, by_cohort: bool = True) -> pd.DataFr
             "pct_assessable_of_exposed": pct(assessable_exposed, exposed),
         }
         # Counts AND percentages side by side. The percentage denominator is the
-        # capability-assessable population, NOT all intervals -- below 0.2 S the
-        # standard sets no quantified requirement, so those intervals cannot be
-        # scored and must not sit in the denominator.
+        # required-response population (zone A + failing zone C);
+        # frequency_fail_pct_of_valid (below) is the one that uses all intervals.
         for c in Q_CATEGORIES:
             n = int(group[f"{c}_count"].sum())
             row[f"{c}_intervals"] = n
@@ -906,6 +964,9 @@ def voltvar_summary(site_day: pd.DataFrame, by_cohort: bool = True) -> pd.DataFr
         reduced = int(group.reduced_nonconf_count.sum())
         row["reduced_nonconf_intervals"] = reduced
         row["reduced_nonconf_pct"] = pct(reduced, assessable)
+        freq = int(group.freq_fail_count.sum())
+        row["frequency_fail_intervals"] = freq
+        row["frequency_fail_pct_of_valid"] = pct(freq, all_int)
         row["curtailment_eligible_intervals"] = int(
             group.curtailment_eligible_count.sum()
         )
@@ -1041,7 +1102,7 @@ def voltvar_measures(
     long, one row per (cohort, category, measure):
 
     ``pct_intervals``
-        Share of capability-assessable intervals in each category. Counts every
+        Share of required-response intervals in each category. Counts every
         interval equally, so a site reporting all year outweighs one reporting a
         week. Answers "how often does this happen".
 
@@ -1171,29 +1232,43 @@ def _verdict(fraction, denominator, threshold: float, empty_label: str):
 
 def voltvar_site_verdicts(site_day: pd.DataFrame, config=None) -> pd.DataFrame:
     """
-    One verdict per site: conformant if the reduced non-conformance fraction is at
-    or below ``site_nonconf_threshold`` (10%), matching the Solar Analytics rule.
+    One row per site with the TWO headline metrics (same as Solar Analytics):
 
-    Sites with no capability-assessable intervals get no verdict. That is not the
-    same as conforming, and scoring them as conformant would inflate the rate --
-    exactly the conservative-by-accident path the legacy NULL handling took.
+    * required response rate -> ``verdict`` / ``nonconf_fraction``:
+      (zone A + zone C failures) / (zone A + zone C failures), failures =
+      adverse + inactive + significant shortfall; "not assessable" below
+      MIN_ZONE_A_INTERVALS zone A timestamps.
+    * non-conformance frequency -> ``frequency_verdict`` / ``frequency_fraction``:
+      strict failures (+ deadband violation and over-response) / every valid
+      timestamp; "not assessable" below FREQUENCY_MIN_VALID_INTERVALS.
+      OEM data mostly lack nights, so this reads higher than Solar Analytics.
+    Conformant if the share is <= site_nonconf_threshold (10%).
     """
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
     config = (config or se_params.CONFIG).validate()
     reduced_cols = [f"{c}_count" for c in REDUCED_NONCONF]
-
     site = site_day.groupby("site_alias", as_index=False).agg(
         is_three_phase=("is_three_phase", "first"),
         state=("state", "first"),
         assessable=("total_count", "sum"),
+        zone_a=("zone_a_count", "sum"),
         exposed=("exposed_count", "sum"),
+        valid=("all_intervals_count", "sum"),
+        freq_fail=("freq_fail_count", "sum"),
         **{c: (c, "sum") for c in reduced_cols},
     )
     site["reduced_nonconf"] = site[reduced_cols].sum(axis=1)
     site["nonconf_fraction"] = _safe_fraction(site.reduced_nonconf, site.assessable)
+    ok = site.zone_a.where(site.zone_a >= CONFORMANCE["MIN_ZONE_A_INTERVALS"], 0)
     site["verdict"] = _verdict(
-        site.nonconf_fraction,
-        site.assessable,
-        config.site_nonconf_threshold,
+        site.nonconf_fraction, ok, config.site_nonconf_threshold,
+        empty_label="not assessable",
+    )
+    site["frequency_fraction"] = _safe_fraction(site.freq_fail, site.valid)
+    okf = site.valid.where(site.valid >= CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"], 0)
+    site["frequency_verdict"] = _verdict(
+        site.frequency_fraction, okf, config.site_nonconf_threshold,
         empty_label="not assessable",
     )
     return site
@@ -1650,7 +1725,7 @@ def denominator_comparison(
     if mode == "voltvar":
         verdicts = voltvar_site_verdicts(site_day, config)
         count_col, excluded_label = "assessable", "not assessable"
-        denom_label = "capability-assessable intervals (P >= 0.2 S)"
+        denom_label = "required-response intervals (zone A + failing zone C)"
     else:
         verdicts = voltwatt_site_verdicts(site_day, config)
         count_col, excluded_label = "exposed", "not exposed"
@@ -1964,7 +2039,7 @@ def conformance_funnel(
         },
         {
             "mode": "Volt-VAr",
-            "stage": "3. capability-assessable (P >= 0.2 S)",
+            "stage": "3. required-response population (zone A + failing zone C)",
             # Must be assessable AND exposed -- capability_assessable alone is not
             # nested inside "exposed" (a site can be assessable at low voltage too),
             # so this stage has to be the AND of stages 2 and 3, not a raw

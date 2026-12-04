@@ -122,9 +122,6 @@ def prepare_vvar_metrics(
     if metric == "nonconformance_frequency":
         num = sum(d[f"ffail_{z}"] for z in "ABCD")
         den = d["n_valid"]
-    elif metric == "assessable_conformance_rate":
-        num = d["fail_A"] + d["fail_B"]
-        den = d["n_A"] + d["n_B"]
     elif metric == "required_response_rate":
         num = d["fail_A"] + d["fail_C"]
         den = d["required_response_denominator"]
@@ -159,8 +156,6 @@ def vvar_metric_overview(site_metrics):
     from bms_sa_review.shared.vvar_metrics import metric_columns
 
     pooled = {
-        "assessable_conformance_rate": (
-            site_metrics["fail_A"] + site_metrics["fail_B"], site_metrics["n_A"] + site_metrics["n_B"]),
         "nonconformance_frequency": (
             sum(site_metrics[f"ffail_{z}"] for z in "ABCD"), site_metrics["n_valid"]),
         "required_response_rate": (
@@ -169,8 +164,8 @@ def vvar_metric_overview(site_metrics):
             site_metrics["n_legacy_fail"], site_metrics["n_legacy_total"]),
     }
     rows = []
-    for metric in ("assessable_conformance_rate", "legacy_conformance_rate",
-                   "nonconformance_frequency", "required_response_rate"):
+    for metric in ("required_response_rate", "nonconformance_frequency",
+                   "legacy_conformance_rate"):
         c = metric_columns(metric)
         ok = site_metrics[c["assessable"]].astype(bool)
         num, den = pooled[metric]

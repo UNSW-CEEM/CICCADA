@@ -99,18 +99,23 @@ def test_zone_counts_match_shared_python(tol):
 
 
 def test_site_day_path_equals_the_shared_zone_counts():
-    """voltvar_site_day (verdicts, breakdowns, joint, funnel) uses the agreed
-    rules: its assessable intervals are zones A + B, and its reduced failures
-    are adverse + inactive + significant shortfall in those zones."""
+    """voltvar_site_day (verdicts, breakdowns, joint, funnel) feeds the two
+    headline metrics: total_count = zone A + failing zone C (required response
+    rate denominator), Q failure buckets = its numerator, zone_a_count = the
+    assessability test, freq_fail_count = strict failures in any zone."""
     con, _, _ = _fake_con()
     zc = SC.voltvar_zone_counts(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
     sd = SC.voltvar_site_day(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
+    red = ("adverse", "inactive", "significant_shortfall")
     fails = sd[["Q_adverse_count", "Q_inactive_count", "Q_significant_shortfall_count"]].sum(axis=1)
-    want = sum(zc[f"n_{z}_{c}"] for z in "AB" for c in ("adverse", "inactive", "significant_shortfall"))
-    assert (zc.n_A + zc.n_B == sd.total_count).all()
+    want = sum(zc[f"n_{z}_{c}"] for z in "AC" for c in red)
+    c_fail = sum(zc[f"n_C_{c}"] for c in red)
+    assert (zc.n_A + c_fail == sd.total_count).all()
+    assert (zc.n_A == sd.zone_a_count).all()
     assert (want == fails).all()
-    dead = sum(zc[f"n_{z}_voltage_deadband_violation"] for z in "AB")
-    assert (dead == sd.Q_deadband_violation_count).all()
+    strict = red + ("voltage_deadband_violation", "over_response")
+    freq = sum(zc.get(f"n_{z}_{c}", 0) for z in "ABCD" for c in strict)
+    assert (freq == sd.freq_fail_count).all()
 
 
 def test_legacy_path_is_still_available():

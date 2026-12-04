@@ -443,11 +443,6 @@ def _div(a, b):
 
 #: Column names per metric (explicit, so tables and plots never guess).
 METRIC_COLUMNS = {
-    "assessable_conformance_rate": {
-        "share": "assessable_nonconformance_rate",
-        "assessable": "assessable_conformance_rate_assessable",
-        "verdict": "assessable_conformance_rate_verdict",
-    },
     "nonconformance_frequency": {
         "share": "nonconformance_frequency",
         "assessable": "nonconformance_frequency_assessable",
@@ -500,7 +495,6 @@ def conformance_metrics(
     frequency_min_valid_intervals=CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"],
     legacy_min_intervals=CONFORMANCE["LEGACY_MIN_INTERVALS"],
     milestone3_threshold=CONFORMANCE["MILESTONE3_THRESHOLD"],
-    assessable_threshold=CONFORMANCE["ASSESSABLE_THRESHOLD"],
     frequency_failure_definition=CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"],
 ):
     """
@@ -548,19 +542,6 @@ def conformance_metrics(
         out["required_response_nonconformance_rate"], ok, required_response_threshold
     )
 
-    # 2b. Assessable conformance rate (the site classification): sufficient
-    #     power (zones A and B, any voltage), failures of the failure definition.
-    denom = out["n_A"] + out["n_B"]
-    ok = (denom > 0) & (denom >= legacy_min_intervals)
-    out["assessable_conformance_rate_assessable"] = ok
-    out["assessable_nonconformance_rate"] = np.where(
-        ok, _div(out["fail_A"] + out["fail_B"], denom), np.nan
-    )
-    out["assessable_conformance_rate"] = 1.0 - out["assessable_nonconformance_rate"]
-    out["assessable_conformance_rate_verdict"] = _verdict(
-        out["assessable_nonconformance_rate"], ok, assessable_threshold
-    )
-
     # 3. Legacy conformance rate (back-comparison)
     if "n_legacy_total" in out.columns:
         ok = (out["n_legacy_total"] > 0) & (
@@ -600,5 +581,4 @@ def conformance_metrics(
     out["required_response_threshold"] = required_response_threshold
     out["legacy_threshold"] = legacy_threshold
     out["milestone3_threshold"] = milestone3_threshold
-    out["assessable_threshold"] = assessable_threshold
     return out

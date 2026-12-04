@@ -197,7 +197,6 @@ def prepare(df: pd.DataFrame, rating_kva: float, meta: dict | None = None) -> Si
 # =============================================================================
 #: Display names of the three metrics (explicit, as in ciccada_config.CONFORMANCE).
 METRIC_LABELS = {
-    "assessable_conformance_rate": "Conformance rate (sufficient power)",
     "nonconformance_frequency": "Non-conformance frequency",
     "required_response_rate": "Required response rate",
     "legacy_conformance_rate": "Legacy conformance rate",
@@ -205,7 +204,6 @@ METRIC_LABELS = {
 }
 #: What each metric leaves out (shaded "not counted" in the Q panel).
 NOT_COUNTED_REASON = {
-    "assessable_conformance_rate": "low power, |P| − 4% < 20% (zones C, D)",
     "nonconformance_frequency": None,
     "required_response_rate": "no response required (B, D), low-power passes (C)",
     "legacy_conformance_rate": "low power, P < 20% (zones C, D)",
@@ -325,8 +323,6 @@ def assess_voltvar(
         counted = valid
         fail = a.category.isin(frequency_failure_categories(
             fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"])).to_numpy()
-    elif metric == "assessable_conformance_rate":
-        counted, fail = valid & np.isin(zone, ["A", "B"]), new_fail
     elif metric == "required_response_rate":
         counted = valid & ((zone == "A") | ((zone == "C") & new_fail))
         fail = new_fail
@@ -381,12 +377,6 @@ def metric_summary(vv: pd.DataFrame) -> str:
                 f"({fails} of {int(m.required_response_denominator)} counted: zone A {int(m.n_A)} "
                 f"+ failing zone C {int(m.fail_C)})"
             )
-    elif metric == "assessable_conformance_rate":
-        line = (
-            f"{METRIC_LABELS[metric]}: {pct(m.assessable_nonconformance_rate)} fail "
-            f"({int(m.fail_A + m.fail_B)} of {int(m.n_A + m.n_B)} intervals with sufficient "
-            f"power: zone A {int(m.fail_A)} of {int(m.n_A)}, zone B {int(m.fail_B)} of {int(m.n_B)})"
-        )
     elif metric == "milestone3_conformance_rate":
         line = (
             f"{METRIC_LABELS[metric]}: {pct(m.milestone3_nonconformance_rate)} fail "

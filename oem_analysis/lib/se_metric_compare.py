@@ -55,7 +55,6 @@ __all__ = [
 #: Display order everywhere: legacy first (the original results), then the two new ones.
 METRICS = ("legacy_conformance_rate", "nonconformance_frequency", "required_response_rate")
 SHORT = {
-    "assessable_conformance_rate": "conformance (sufficient power)",
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
     "required_response_rate": "required response",

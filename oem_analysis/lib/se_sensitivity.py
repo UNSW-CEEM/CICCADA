@@ -247,7 +247,7 @@ def sweep_min_intervals(
     worse behaviour. If they were mostly non-conformant, the reverse.
 
     ``mode`` selects the denominator: ``"voltwatt"`` uses voltage-exposed
-    intervals, ``"voltvar"`` capability-assessable ones.
+    intervals, ``"voltvar"`` required-response ones (zone A + failing zone C).
     """
     from oem_analysis.lib import se_conformance as cf
 
@@ -260,7 +260,7 @@ def sweep_min_intervals(
         count_col, denom_label = "exposed", "Volt-Watt-exposed intervals (ceiling with tolerances below 100%)"
     else:
         verdicts = cf.voltvar_site_verdicts(site_day, config)
-        count_col, denom_label = "assessable", "capability-assessable intervals"
+        count_col, denom_label = "assessable", "required-response intervals (zone A + failing zone C)"
 
     verdicts = verdicts.copy()
     verdicts["cohort"] = verdicts.is_three_phase.map(

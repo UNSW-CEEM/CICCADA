@@ -206,7 +206,6 @@ def site_verdicts(
     d = conformance_metrics(counts, failure_definition=fdef, **metric_options)
     cols = metric_columns(metric)
     judged = {
-        "assessable_conformance_rate": d["n_A"] + d["n_B"],
         "nonconformance_frequency": d["n_valid"],
         "required_response_rate": d["required_response_denominator"],
         "legacy_conformance_rate": d.get("n_legacy_total"),

@@ -380,7 +380,7 @@ def plot_q_categories(summary, figsize=(12, 4.4)):
         ax.grid(color="#ebebeb", lw=0.5, axis="y")
         ax.set_axisbelow(True)
 
-    axes[0].set_ylabel("% of capability-assessable intervals")
+    axes[0].set_ylabel("% of required-response intervals")
     fig.legend(
         handles=[
             Patch(

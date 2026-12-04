@@ -121,9 +121,8 @@ CONFORMANCE = {
     # "literal" = strict PLUS near_conformant: every interval outside the
     #   accepted band is a failure.
     "FAILURE_DEFINITIONS": {
-        # Site classification (4 Dec 2026): a site is non-conformant if more
-        # than 10% of its timestamps are adverse, inactive or significant
-        # shortfall (= the OEM `reduced_nonconf_count`).
+        # reduced = adverse + inactive + significant shortfall (the failures of
+        # the required response rate).
         "reduced": (
             "adverse",
             "inactive",
@@ -166,29 +165,27 @@ CONFORMANCE = {
     # milestone3_conformance_rate = the original build behind the published
     #   Milestone #3 results (all intervals; failures adverse + inactive +
     #   significant shortfall; larger-edge Q_impact; Figure 2.1 circle above 80% P).
-    # assessable_conformance_rate = the site classification (4 Dec 2026), same as
-    #   the OEM pipeline: timestamps with sufficient power (|P| - P tol >= 20%,
-    #   zones A and B, any voltage), failures = the failure definition
-    #   (default reduced: adverse + inactive + significant shortfall), all
-    #   judged with the agreed band (Q, P, V tolerances).
+    # HEADLINE METRICS (agreed 5 Dec 2026, for every dataset and notebook):
+    #   required_response_rate and nonconformance_frequency. Everything else is
+    #   a labelled comparison only (COMPARISON_METRICS).
     "METRICS": (
-        "assessable_conformance_rate",
-        "nonconformance_frequency",
         "required_response_rate",
+        "nonconformance_frequency",
+    ),
+    "COMPARISON_METRICS": (
         "legacy_conformance_rate",
         "milestone3_conformance_rate",
     ),
-    "METRIC_DEFAULT": "assessable_conformance_rate",
+    "METRIC_DEFAULT": "required_response_rate",
     # Site tags (conformant / non-conformant / not assessable), one per metric.
     # A site is conformant if its non-conforming share <= the metric's threshold.
     "FREQUENCY_THRESHOLD": 0.10,  # same 10% rule as the original analysis
     "REQUIRED_RESPONSE_THRESHOLD": 0.10,
     "LEGACY_THRESHOLD": 0.10,
-    "ASSESSABLE_THRESHOLD": 0.10,
     "MILESTONE3_THRESHOLD": 0.10,  # the published Milestone #3 10% rule
     # Minimum valid intervals for a non-conformance frequency tag.
     # 0 = no minimum (matches the original analysis); raise for sensitivity.
-    "FREQUENCY_MIN_VALID_INTERVALS": 0,
+    "FREQUENCY_MIN_VALID_INTERVALS": 288,  # one day of valid timestamps (5 Dec 2026)
     # Minimum P >= 20% intervals for a legacy tag (0 = none).
     "LEGACY_MIN_INTERVALS": 0,
 }

@@ -51,7 +51,6 @@ __all__ = [
 #: (legacy_conformance_rate stays available: pass metrics=... to compare with it.)
 METRICS = ("milestone3_conformance_rate", "nonconformance_frequency", "required_response_rate")
 SHORT = {
-    "assessable_conformance_rate": "conformance (sufficient power)",
     "milestone3_conformance_rate": "Milestone #3",
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
