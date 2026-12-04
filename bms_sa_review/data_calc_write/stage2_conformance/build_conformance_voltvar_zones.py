@@ -292,7 +292,11 @@ def invariant_sql(target=TARGET):
                count_if({cat_checks})                     AS categories_not_summing_to_zone,
                count_if(n_valid > n_rows)                 AS valid_above_rows,
                count_if(n_legacy_fail > n_legacy_total)   AS legacy_fail_above_total,
-               count_if(n_legacy_total > n_A + n_B)       AS legacy_total_above_zone_AB,
+               -- only meaningful when zones use the measured P (p_tol_vvar = 0):
+               -- with P tolerance, zones A + B are |P| - 4% >= 20%, a subset of
+               -- the legacy P >= 20%, so this count is EXPECTED to be > 0.
+               count_if(p_tol_vvar = 0 AND n_legacy_total > n_A + n_B)
+                                                          AS legacy_total_above_zone_AB,
                count_if(n_rows > 144)                     AS rows_above_144_per_half_day
         FROM {target}
         GROUP BY year, month, tol

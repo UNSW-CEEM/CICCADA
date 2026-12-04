@@ -25,7 +25,8 @@ VARIANTS = {
     "No tolerance": dict(tol=0.0, p_tol_vvar=0.0, v_tol=0.0, zone_rule="band"),
 }
 BASELINE = "Q only"
-METRICS = ("nonconformance_frequency", "required_response_rate", "milestone3_conformance_rate")
+METRICS = ("assessable_conformance_rate", "nonconformance_frequency", "required_response_rate",
+           "milestone3_conformance_rate")
 DEFINITIONS = ("reduced", "strict", "literal")
 
 

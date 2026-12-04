@@ -202,7 +202,9 @@ def _insert_sql_basic(
                {temporal_cols('t_stamp')},
                CASE WHEN {vw_exposed}
                     THEN greatest(0, P_kW - max_P_volt_watt)
-                    ELSE NULL END AS nonconformance_voltwatt
+                    ELSE NULL END AS nonconformance_voltwatt,
+               -- exposure flag carried forward (the rating column is not)
+               CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag
         FROM limits
     )
 
@@ -216,7 +218,7 @@ def _insert_sql_basic(
         sum(CASE WHEN nonconformance_voltwatt > 0 THEN 1 ELSE 0 END)
                                                         AS nonconformance_voltwatt_count,
         count(*)                                        AS all_intervals_count,
-        sum(CASE WHEN {vw_exposed} THEN 1 ELSE 0 END)    AS total_count,   -- R13
+        sum(vw_exposed_flag)                            AS total_count,   -- R13
         '{rating_basis}'                                AS rating_basis,
         '{voltage_aggregation}'                         AS voltage_aggregation,
         '{flex_selection}'                              AS flex_selection,
@@ -369,7 +371,10 @@ def _insert_sql_ghi(
                      AND uncurtailed_P IS NULL
                 THEN 1
                 ELSE 0
-            END AS null_uncurtailed_P
+            END AS null_uncurtailed_P,
+
+            -- exposure flag carried forward (the rating column is not)
+            CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag
 
         FROM limits
     )
@@ -411,12 +416,7 @@ def _insert_sql_ghi(
         count(*)
             AS all_intervals_count,
 
-        sum(
-            CASE
-                WHEN {vw_exposed} THEN 1
-                ELSE 0
-            END
-        ) AS total_count,
+        sum(vw_exposed_flag) AS total_count,
 
         '{rating_basis}' AS rating_basis,
         '{voltage_aggregation}' AS voltage_aggregation,

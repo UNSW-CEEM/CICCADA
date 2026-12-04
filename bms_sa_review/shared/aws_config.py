@@ -81,6 +81,17 @@ def aq(sql: str, database: str = DEFAULT_DB) -> pd.DataFrame:
     )
 
 
+def aexec(sql: str, database: str = DEFAULT_DB) -> str:
+    """Run an Athena statement that returns NO result set (DELETE, DROP, ...)
+    and wait for it. aq() would fail reading the missing result CSV.
+    Returns the final state ('SUCCEEDED'); raises if the statement fails."""
+    qid = wr.athena.start_query_execution(
+        sql, database=database, s3_output=ATHENA_OUTPUT, boto3_session=session
+    )
+    res = wr.athena.wait_query(qid, boto3_session=session)
+    return res["Status"]["State"]
+
+
 def describe(table: str, database: str = DEFAULT_DB) -> pd.DataFrame:
     """Show a table's columns and types. Scans no data (metadata only).
 

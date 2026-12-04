@@ -122,6 +122,9 @@ def prepare_vvar_metrics(
     if metric == "nonconformance_frequency":
         num = sum(d[f"ffail_{z}"] for z in "ABCD")
         den = d["n_valid"]
+    elif metric == "assessable_conformance_rate":
+        num = d["fail_A"] + d["fail_B"]
+        den = d["n_A"] + d["n_B"]
     elif metric == "required_response_rate":
         num = d["fail_A"] + d["fail_C"]
         den = d["required_response_denominator"]
