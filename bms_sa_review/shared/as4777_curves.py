@@ -376,10 +376,14 @@ def q_impact_nearest_edge_sql(
 #   * Deadband 220-240 V: curve asks 0, Q must stay within +/-tol.
 #
 # Zones (P as fraction of S_rated; voltage boundaries are the curve's own):
-#   A  response required                    |  P >= 20%,  V < 220 or V > 240
-#   B  sufficient power, voltage deadband   |  P >= 20%,  220 <= V <= 240
+#   A  response required                    |  P >= 20%,  band excludes zero (*)
+#   B  sufficient power, no response required | P >= 20%, otherwise
 #   C  low power, voltage exposed           |  P <  20%,  V < 220 or V > 240   (incl. night)
 #   D  low power, voltage deadband          |  P <  20%,  220 <= V <= 240      (incl. night)
+#   (*) zone rule "band" (default): a response is required whatever the
+#       measurement errors (Q only: V > 241.2 or < 218.8 V; with V +/-2.3 V:
+#       V > 243.5 or < 216.5 V). Rule "voltage" (Stage 2 tables): V < 220 or
+#       V > 240. P is |P| - p_tol. See as4777_curves.vvar_zone.
 #
 # Everything below is vectorised (numpy): scalars or arrays both work.
 # Units follow `s_rated` (kW / kvar if s_rated is kW), generator convention.
@@ -389,7 +393,7 @@ ZONES = ("A", "B", "C", "D")
 # Descriptive names; use these in printed tables, plot legends and reports.
 ZONE_LABELS = {
     "A": "A - response required",
-    "B": "B - sufficient power, voltage deadband",
+    "B": "B - sufficient power, no response required",
     "C": "C - low power, voltage exposed",
     "D": "D - low power, voltage deadband",
 }
@@ -468,16 +472,39 @@ def q_floor_mag(p, s_rated, p_tol=0.0):
     return mag
 
 
-def vvar_zone(v, p, s_rated, p_tol=0.0):
-    """Zone label 'A'/'B'/'C'/'D' (object array; None where V, P or S is missing)."""
+def vvar_zone(v, p, s_rated, p_tol=0.0, tol=None, v_tol=0.0, rule=None):
+    """
+    Zone label 'A'/'B'/'C'/'D' (object array; None where V, P or S is missing).
+
+    Sufficient power = |P| - p_tol*S >= 20% S. Then:
+      rule 'band' (default, needs tol): A (response required) only when the
+          accepted band (vvar_band with tol, p_tol, v_tol) EXCLUDES zero, i.e.
+          a response is required whatever the measurement errors; otherwise B.
+          With the Q tolerance only, A starts at 241.2 V / 218.8 V; with
+          V +/-2.3 V as well, at 243.5 V / 216.5 V (4% Q tolerance).
+      rule 'voltage' (or tol=None): A when the measured V is outside 220-240 V
+          (the Stage 2 tables and the binding-requirement labels use this).
+    Low power splits into C (measured V outside 220-240 V) and D (inside).
+    """
     v = _arr(v)
     s = _arr(s_rated)
     pe = _p_eff(p, s, p_tol)
+    rule = rule or CONFORMANCE["ZONE_RULE"]
     with np.errstate(invalid="ignore"):
         high = pe >= _QC["P_MIN"] * s
-        exposed = (v > _VV["V3"]) | (v < _VV["V2"])
+        exposed_v = (v > _VV["V3"]) | (v < _VV["V2"])
+        if rule == "band" and tol is not None:
+            q_min, q_max = vvar_band(v, p, s, tol, p_tol, v_tol)
+            eps = 1e-9 * s
+            required = (q_max < -eps) | (q_min > eps)
+        elif rule in ("band", "voltage"):
+            required = exposed_v
+        else:
+            raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
     zone = np.select(
-        [high & exposed, high & ~exposed, ~high & exposed], ["A", "B", "C"], "D"
+        [high & required, high & ~required, ~high & exposed_v],
+        ["A", "B", "C"],
+        "D",
     ).astype(object)
     zone[np.isnan(v) | np.isnan(pe) | np.isnan(s)] = None
     return zone
@@ -653,15 +680,24 @@ def q_floor_mag_sql(p_col, s_col, p_tol=0.0):
         END""".strip()
 
 
-def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0):
-    """SQL twin of vvar_zone(): 'A'/'B'/'C'/'D', NULL if V, P or S missing."""
+def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0, q_min=None, q_max=None):
+    """
+    SQL twin of vvar_zone(): 'A'/'B'/'C'/'D', NULL if V, P or S missing.
+    With q_min/q_max (band SQL expressions) this is rule 'band' (A only when
+    the band excludes zero); without them, rule 'voltage'.
+    """
     pe = _p_eff_sql(p_col, s_col, p_tol)
     high = f"{pe} >= {_QC['P_MIN']} * {s_col}"
     exposed = f"({v_col} > {_VV['V3']} OR {v_col} < {_VV['V2']})"
+    if q_min is not None and q_max is not None:
+        eps = f"1e-9 * {s_col}"
+        required = f"(({q_max}) < -{eps} OR ({q_min}) > {eps})"
+    else:
+        required = exposed
     return f"""
         CASE
             WHEN {v_col} IS NULL OR {p_col} IS NULL OR {s_col} IS NULL THEN NULL
-            WHEN {high} AND {exposed} THEN 'A'
+            WHEN {high} AND {required} THEN 'A'
             WHEN {high} THEN 'B'
             WHEN {exposed} THEN 'C'
             ELSE 'D'

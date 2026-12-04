@@ -93,6 +93,11 @@ CONFORMANCE = {
     # Not applied to Volt-Watt (yet).
     "V_NOMINAL": 230.0,
     "V_TOL_DEFAULT": 0.01,
+    # Zone A (response required): "band" = sufficient power AND the accepted
+    # band excludes zero (a response is required whatever the measurement
+    # errors); "voltage" = sufficient power AND measured V outside 220-240 V
+    # (the Stage 2 tables). See as4777_curves.vvar_zone.
+    "ZONE_RULE": "band",
     # NOTE: the Stage 2 (Athena) zone tables were built with p_tol_vvar = 0
     # and v_tol = 0. Results read from them are labelled with those columns.
     # Valid interval: V, P, Q and S_rated present, 0 < V < 300 V.

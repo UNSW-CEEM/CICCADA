@@ -392,6 +392,7 @@ def voltvar_zone_counts(
     out["tol"] = tol
     out["p_tol_vvar"] = p_tol_vvar
     out["v_tol"] = v_tol
+    out["zone_rule"] = CONFORMANCE["ZONE_RULE"]
     out["rating_basis"] = config.rating_basis
     out["voltage_aggregation"] = config.voltage_aggregation
     out["reactive_orientation"] = config.reactive_orientation

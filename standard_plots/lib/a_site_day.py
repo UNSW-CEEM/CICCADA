@@ -205,7 +205,7 @@ METRIC_LABELS = {
 #: What each metric leaves out (shaded "not counted" in the Q panel).
 NOT_COUNTED_REASON = {
     "nonconformance_frequency": None,
-    "required_response_rate": "voltage deadband (zones B, D) and low-power passes (zone C)",
+    "required_response_rate": "no response required (B, D), low-power passes (C)",
     "legacy_conformance_rate": "low power, P < 20% (zones C, D)",
     "milestone3_conformance_rate": None,
 }
@@ -213,6 +213,34 @@ NOT_COUNTED_REASON = {
 BAND_NOTE = {
     "milestone3_conformance_rate": "Fig. 2.1 at measured P; circle above 80% P",
 }
+
+
+def _tol_text(vv):
+    """'tol Q ±4%, P ±4%, V ±2.3 V' from the assessment's attrs."""
+    parts = [f"Q ±{100 * vv.attrs['tol']:.0f}%"]
+    if vv.attrs.get("p_tol_vvar"):
+        parts.append(f"P ±{100 * vv.attrs['p_tol_vvar']:.0f}%")
+    if vv.attrs.get("v_tol"):
+        parts.append(f"V ±{vv.attrs['v_tol'] * CONFORMANCE['V_NOMINAL']:.1f} V")
+    return "tol " + ", ".join(parts)
+
+
+def _band_label(tol, metric, vv=None):
+    """Legend text for the accepted band, naming the tolerances it includes."""
+    if metric == "milestone3_conformance_rate":
+        return f"Accepted band (curve ±{tol*100:.0f}%; {BAND_NOTE[metric]})"
+    tols = [f"Q ±{tol*100:.0f}%"]
+    if vv is not None:
+        p_tol = vv.attrs.get("p_tol_vvar", 0.0)
+        v_tol = vv.attrs.get("v_tol", 0.0)
+        if p_tol:
+            tols.append(f"P ±{p_tol*100:.0f}%")
+        if v_tol:
+            tols.append(f"V ±{v_tol*CONFORMANCE['V_NOMINAL']:.1f} V")
+    return (
+        f"Accepted band ({', '.join(tols)}; Fig. 2.1 at measured P, "
+        "no relaxation above 80% P; wide band below 20% P)"
+    )
 
 
 def _options(metric=None, tol=None, failure_definition=None):
@@ -297,6 +325,8 @@ def assess_voltvar(
     a.attrs.update(
         metric=metric,
         tol=tol,
+        p_tol_vvar=float(sc["p_tol_vvar"].iloc[0]),
+        v_tol=float(sc["v_tol"].iloc[0]),
         failure_definition=fdef,
         metrics=conformance_metrics(counts, failure_definition=fdef).iloc[0],
     )
@@ -343,7 +373,7 @@ def metric_summary(vv: pd.DataFrame) -> str:
     verdict = m[metric_columns(metric)["verdict"]]
     line2 = (
         f"site tag (10% rule): {verdict}  ·  voltage exposure {pct(m.voltage_exposure)} "
-        f"(zone A {int(m.n_A)} of {int(m.n_valid)})  ·  tol ±{100 * vv.attrs['tol']:.0f}%  ·  "
+        f"(zone A {int(m.n_A)} of {int(m.n_valid)})  ·  {_tol_text(vv)}  ·  "
         + (
             "failures: legacy (adverse + inactive + significant shortfall)"
             if metric == "legacy_conformance_rate"
@@ -683,9 +713,7 @@ def panel_reactive_power(ax, day: SiteDay, vv: pd.DataFrame):
             alpha=0.25,
             edgecolor=C.REFERENCE["required"],
             ls="--",
-            label=f"Accepted band (curve ±{tol*100:.0f}%; "
-            + BAND_NOTE.get(metric, "Fig. 2.1 at measured P")
-            + "; wide band below 20% P)",
+            label=_band_label(tol, metric, vv),
         ),
         Line2D(
             [],

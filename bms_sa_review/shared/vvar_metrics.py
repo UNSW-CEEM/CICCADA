@@ -5,10 +5,14 @@ Volt-VAr conformance metrics shared by every pipeline (pandas).
 Considering the zones:
 
 # Zones (P as fraction of S_rated; voltage boundaries are the curve's own):
-#   A  response required                    |  P >= 20%,  V < 220 or V > 240
-#   B  sufficient power, voltage deadband   |  P >= 20%,  220 <= V <= 240
+#   A  response required                    |  P >= 20%,  band excludes zero (*)
+#   B  sufficient power, no response required | P >= 20%, otherwise
 #   C  low power, voltage exposed           |  P <  20%,  V < 220 or V > 240   (incl. night)
 #   D  low power, voltage deadband          |  P <  20%,  220 <= V <= 240      (incl. night)
+#   (*) zone rule "band" (default): a response is required whatever the
+#       measurement errors (Q only: V > 241.2 or < 218.8 V; with V +/-2.3 V:
+#       V > 243.5 or < 216.5 V). Rule "voltage" (Stage 2 tables): V < 220 or
+#       V > 240. P is |P| - p_tol. See as4777_curves.vvar_zone.
 # Descriptive names in as4777_curves.ZONE_LABELS.
 
 Three selectable outputs:
@@ -79,7 +83,7 @@ def _check_tol(tol, name="tol"):
 
 #: Tolerance columns carried by scored frames and counts (v_tol may be absent
 #: in older caches and Stage 2 results).
-TOL_COLUMNS = ("tol", "p_tol_vvar", "v_tol")
+TOL_COLUMNS = ("tol", "p_tol_vvar", "v_tol", "zone_rule")
 
 
 def failure_categories(failure_definition):
@@ -239,6 +243,7 @@ def score_intervals(
     p_tol=CONFORMANCE["P_TOL_DEFAULT"],
     apply_p_tol_vvar=CONFORMANCE["APPLY_P_TOL_VVAR"],
     v_tol=CONFORMANCE["V_TOL_DEFAULT"],
+    zone_rule=CONFORMANCE["ZONE_RULE"],
     key=None,
     with_legacy=True,
     with_milestone3=True,
@@ -284,7 +289,9 @@ def score_intervals(
     zone = np.full(len(out), None, dtype=object)
     cat = np.full(len(out), None, dtype=object)
     if valid.any():
-        zone[valid] = vvar_zone(V[valid], P[valid], S[valid], p_tol_vvar)
+        zone[valid] = vvar_zone(
+            V[valid], P[valid], S[valid], p_tol_vvar, tol, v_tol, zone_rule
+        )
         cat[valid] = vvar_category(
             Q[valid], V[valid], P[valid], S[valid], tol, p_tol_vvar, v_tol
         )
@@ -310,6 +317,7 @@ def score_intervals(
     out["tol"] = tol
     out["p_tol_vvar"] = p_tol_vvar
     out["v_tol"] = v_tol
+    out["zone_rule"] = zone_rule
     out.attrs["n_duplicates_dropped"] = n_dup
     return out
 

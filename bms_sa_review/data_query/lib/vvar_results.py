@@ -15,8 +15,9 @@ Sources (keys of config.tables):
 Metrics: "required_response_rate" (default), "nonconformance_frequency",
 "legacy_conformance_rate".
 
-Zones: A response required (P >= 20%, V < 220 or > 240 V);
-B sufficient power, voltage deadband (P >= 20%, 220-240 V);
+Zones: A response required (P >= 20% and a response is required whatever the
+measurement errors; Stage 2 tables: V < 220 or > 240 V);
+B sufficient power, no response required (P >= 20%, otherwise);
 C low power, voltage exposed (P < 20%, V < 220 or > 240 V);
 D low power, voltage deadband (P < 20%, 220-240 V).
 """
