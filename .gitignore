@@ -191,3 +191,6 @@ Claude outputs/*
 
 # analysis outputs (results, never commit)
 oem_analysis/artefacts/
+
+# Local example-site lists (real site IDs): keep out of the repository
+example_sites.json

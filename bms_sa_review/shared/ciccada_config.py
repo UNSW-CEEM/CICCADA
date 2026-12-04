@@ -89,10 +89,13 @@ CONFORMANCE = {
     # APPLY_P_TOL_VVAR) the Volt-VAr capability read at |P| - p_tol.
     "P_TOL_DEFAULT": 0.04,
     "APPLY_P_TOL_VVAR": True,
-    # Voltage tolerance for Volt-VAr, as a fraction of V_NOMINAL.
-    # Not applied to Volt-Watt (yet).
+    # Voltage tolerance (Volt-VAr and Volt-Watt), as a fraction of V_NOMINAL.
     "V_NOMINAL": 230.0,
     "V_TOL_DEFAULT": 0.01,
+    # Volt-Watt: ceiling = curve at V - v_tol*V_NOMINAL, plus p_tol*S_rated.
+    # Exposure follows ZONE_RULE ("band": the ceiling is below 100%, i.e. P is
+    # limited whatever the measurement errors; "voltage": V > 253 V).
+    "APPLY_V_TOL_VWATT": True,
     # Zone A (response required): "band" = sufficient power AND the accepted
     # band excludes zero (a response is required whatever the measurement
     # errors); "voltage" = sufficient power AND measured V outside 220-240 V

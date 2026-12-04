@@ -215,6 +215,19 @@ BAND_NOTE = {
 }
 
 
+def _vw_ceiling_label():
+    """Legend text for the Volt-Watt ceiling, naming the tolerances it includes."""
+    from shared.as4777_curves import default_vw_tols
+
+    p_tol, v_tol = default_vw_tols()
+    parts = [f"+ {p_tol * 100:.0f}% P tol."]
+    if v_tol:
+        parts.insert(0, f"curve at V − {v_tol * CONFORMANCE['V_NOMINAL']:.1f} V")
+    else:
+        parts.insert(0, "curve")
+    return "Permitted: P ≤ ceiling (" + " ".join(parts) + ")"
+
+
 def _tol_text(vv):
     """'tol Q ±4%, P ±4%, V ±2.3 V' from the assessment's attrs."""
     parts = [f"Q ±{100 * vv.attrs['tol']:.0f}%"]
@@ -387,7 +400,8 @@ def metric_summary(vv: pd.DataFrame) -> str:
 
 def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
     """
-    Volt-Watt curve, ceiling (= curve + tolerance), exposure (V > 253 V) and NC above the
+    Volt-Watt curve, ceiling (curve at V - V tol, + P tol), exposure (ceiling
+    below 100%, or V > 253 V under the 'voltage' zone rule) and NC above the
     ceiling, in % of rating. Volt-Watt is a cap: any P at or below the ceiling is permitted,
     so the "band" drawn is the tolerance between the curve and the ceiling.
     """
@@ -399,8 +413,11 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
         / S
         * 100
     )
-    ceil = curve + TOL * 100
-    exposed = (day.v > VW["V1"]).fillna(False)
+    from shared.as4777_curves import vw_ceiling, vw_exposed
+
+    v = day.v.to_numpy(dtype=float)
+    ceil = pd.Series(vw_ceiling(v, S) / S * 100, index=day.t)
+    exposed = pd.Series(vw_exposed(v, S), index=day.t).fillna(False).astype(bool)
     nc = np.where(exposed, np.maximum(0.0, day.p_pct - ceil), 0.0)
     a = pd.DataFrame(
         {"curve": curve, "ceiling": ceil, "exposed": exposed, "nc_pct": nc}, index=day.t
@@ -577,7 +594,7 @@ def panel_active_power(
                 alpha=0.25,
                 edgecolor=C.REFERENCE["required"],
                 ls="--",
-                label=f"Permitted: P ≤ ceiling (curve + {TOL*100:.0f}% tol.)",
+                label=_vw_ceiling_label(),
             ),
             Line2D(
                 [],

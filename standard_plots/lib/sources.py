@@ -306,6 +306,38 @@ def make_synthetic_fleet(
 # =============================================================================
 # 2. Local Solar Analytics store
 # =============================================================================
+def example_sites_path() -> Path:
+    """
+    Local file naming the real example site-days (kept OUTSIDE the repository,
+    so no site ID is ever committed). Default: <ciccada data folder>/example_sites.json,
+    i.e. %LOCALAPPDATA%\\ciccada\\example_sites.json on Windows. Override with
+    CICCADA_EXAMPLE_SITES.
+    """
+    override = os.environ.get("CICCADA_EXAMPLE_SITES")
+    if override:
+        return Path(os.path.expandvars(override)).expanduser()
+    return local_store_dir().parent / "example_sites.json"
+
+
+def example_sites(path=None) -> dict:
+    """
+    {"1P": {"site": int, "month": "YYYY-MM", "date": "YYYY-MM-DD" or None}, "3P": {...}, ...}
+    from example_sites_path(). Missing file: every example is None (the plots
+    then fall back to synthetic data / are skipped).
+    """
+    import json
+
+    path = Path(path) if path else example_sites_path()
+    if not path.exists():
+        print(
+            f"No example-site file at {path}. Create it (outside the repository) as\n"
+            '{"1P": {"site": 123, "month": "2025-01", "date": "2025-01-28"},\n'
+            ' "3P": {"site": 456, "month": "2025-01", "date": null}}'
+        )
+        return {}
+    return json.loads(path.read_text())
+
+
 def local_store_dir() -> Path:
     """Same resolution as synthetic_ami_creation/config/ami_config.py (override: CICCADA_AMI_STORE_DIR)."""
     override = os.environ.get("CICCADA_AMI_STORE_DIR")
@@ -647,6 +679,10 @@ def find_examples(
     p_tol = CONFORMANCE["P_TOL_DEFAULT"] if p_tol is None else p_tol
     fdef = failure_definition or CONFORMANCE["FAILURE_DEFINITION_DEFAULT"]
     fails = ", ".join(f"'{c}'" for c in failure_categories(fdef))
+    from shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    vw_exp = vw_exposed_sql("V", "S", p_tol)
+    vw_ceil = vw_ceiling_sql("V", "S", p_tol)
     v_lo, v_hi = CONFORMANCE["VALID_V_OPEN"]
     v_pred = (
         f"V >= {v_floor} AND V < {v_hi}" if v_floor else f"V > {v_lo} AND V < {v_hi}"
@@ -691,8 +727,8 @@ def find_examples(
            count(*) FILTER (WHERE zone = 'A') AS vv_n,
            count(*) FILTER (WHERE zone = 'A' AND category IN ({fails})) AS vv_fail_A,
            count(*) FILTER (WHERE zone = 'C' AND category IN ({fails})) AS vv_fail_C,
-           count(*) FILTER (WHERE V > 253 AND P >= {pmin} * S) AS vw_n,
-           count(*) FILTER (WHERE V > 253 AND P >= {pmin} * S AND P > p_max + {p_tol} * S) AS vw_nc
+           count(*) FILTER (WHERE {vw_exp} AND P >= {pmin} * S) AS vw_n,
+           count(*) FILTER (WHERE {vw_exp} AND P >= {pmin} * S AND P > {vw_ceil}) AS vw_nc
     FROM b GROUP BY 1, 2
     """
     con = duckdb.connect()
@@ -975,9 +1011,11 @@ def category_counts(
         if site_ids is not None
         else ""
     )
+    from shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
     vw_case = f"""
-        CASE WHEN V <= 253 THEN 'not_exposed'
-             WHEN P > p_max + {p_tol} * S THEN 'nonconformant'
+        CASE WHEN NOT {vw_exposed_sql('V', 'S', p_tol, rule=zone_rule)} THEN 'not_exposed'
+             WHEN P > {vw_ceiling_sql('V', 'S', p_tol)} THEN 'nonconformant'
              ELSE 'conformant' END"""
     zc = [
         f"count(*) FILTER (WHERE valid AND zone = '{z}' AND category = '{c}') AS n_{z}_{c}"

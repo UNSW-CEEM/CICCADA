@@ -1098,8 +1098,9 @@ def voltwatt_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.DataFra
     """
     Volt-Watt conformance, one row per (site, AEST date).
 
-    A site is *exposed* above 253 V and non-conformant when measured P exceeds the
-    Volt-Watt ceiling plus the 4% tolerance.
+    An interval is *exposed* when the Volt-Watt ceiling (curve at V - V tol,
+    plus P tol) is below 100% (shared zone rule 'band'; 'voltage': above
+    253 V), and non-conformant when measured P exceeds that ceiling.
 
     Without a counterfactual this is the "basic" variant only: it detects
     generating ABOVE the ceiling, but cannot distinguish an inverter that
@@ -1117,9 +1118,14 @@ def voltwatt_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.DataFra
     # Round before the strict boundary test, as the original does, so that
     # floating-point noise cannot flip an interval across 253.0 V.
     v_scored = "round(V, 6)"
-    exposed = f"{v_scored} > {_A['VW']['V1']}"
-    max_p = vw_max_p_sql(v_scored, "rating_capacity")
-    tol = tol_kw_sql("rating_capacity", config.tolerance_fraction)
+    from bms_sa_review.shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    # Ceiling = curve at V - V tol, + P tol (config.tolerance_fraction, as before);
+    # exposure follows the shared zone rule (ceiling below 100% / V > 253 V).
+    exposed = vw_exposed_sql(v_scored, "rating_capacity", config.tolerance_fraction,
+                             config.v_tol_fraction)
+    ceiling = vw_ceiling_sql(v_scored, "rating_capacity", config.tolerance_fraction,
+                             config.v_tol_fraction)
 
     return con.execute(
         f"""
@@ -1133,7 +1139,7 @@ def voltwatt_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.DataFra
               AND i.P_kW IS NOT NULL AND {v} IS NOT NULL
         ),
         limits AS (
-            SELECT *, ({max_p}) + {tol} AS max_P_volt_watt FROM data
+            SELECT *, {ceiling} AS max_P_volt_watt FROM data
         ),
         scored AS (
             SELECT *,
@@ -1343,9 +1349,12 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
     rating = contract.capacity_column(config.rating_basis)
     v = contract.voltage_sql(config.voltage_aggregation, "i")
     v_scored = "round(V, 6)"
-    exposed = f"{v_scored} > {_A['VW']['V1']}"
-    max_p = vw_max_p_sql(v_scored, "rating_capacity")
-    tol = tol_kw_sql("rating_capacity", config.tolerance_fraction)
+    from bms_sa_review.shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    exposed = vw_exposed_sql(v_scored, "rating_capacity", config.tolerance_fraction,
+                             config.v_tol_fraction)
+    ceiling = vw_ceiling_sql(v_scored, "rating_capacity", config.tolerance_fraction,
+                             config.v_tol_fraction)
 
     return con.execute(
         f"""
@@ -1366,7 +1375,7 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
         ),
         joined AS (
             SELECT e.*, u.uncurtailed_P,
-                   ({max_p}) + {tol} AS max_P_volt_watt
+                   {ceiling} AS max_P_volt_watt
             FROM exposed_only e
             LEFT JOIN se_uncurtailedpv u
                    ON e.site_alias = u.site_alias AND e.ts_aest = u.ts_aest

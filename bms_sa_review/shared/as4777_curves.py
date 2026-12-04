@@ -123,6 +123,68 @@ def vw_max_p_sql(v_col, s_col, v1=_VW["V1"], v2=_VW["V2"], p2=_VW["P2"]):
         END""".strip()
 
 
+def default_vw_tols(p_tol=None, v_tol=None):
+    """(p_tol, v_tol) for Volt-Watt, filling None from ciccada_config
+    (P_TOL_DEFAULT; V_TOL_DEFAULT if APPLY_V_TOL_VWATT else 0)."""
+    if p_tol is None:
+        p_tol = CONFORMANCE["P_TOL_DEFAULT"]
+    if v_tol is None:
+        v_tol = CONFORMANCE["V_TOL_DEFAULT"] if CONFORMANCE["APPLY_V_TOL_VWATT"] else 0.0
+    return float(p_tol), float(v_tol)
+
+
+def vw_ceiling(v, s_rated, p_tol=None, v_tol=None):
+    """
+    Highest P accepted by Volt-Watt (vectorised): the curve at V - dv (the
+    most lenient voltage the inverter could have read, dv = v_tol * V_NOMINAL)
+    plus p_tol * S_rated. Tolerances default to ciccada_config.
+    """
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
+    v = _arr(v)
+    s = _arr(s_rated)
+    dv = v_tol * CONFORMANCE["V_NOMINAL"]
+    vx = v - dv
+    v1, v2, p2 = _VW["V1"], _VW["V2"], _VW["P2"]
+    with np.errstate(invalid="ignore"):
+        frac = np.where(vx <= v1, 1.0, np.where(vx < v2, 1.0 + (p2 - 1.0) * (vx - v1) / (v2 - v1), p2))
+    return np.where(np.isnan(v), np.nan, (frac + p_tol) * s)
+
+
+def vw_exposed(v, s_rated, p_tol=None, v_tol=None, rule=None):
+    """
+    Volt-Watt exposure. rule 'band' (default, ciccada_config ZONE_RULE): the
+    ceiling with tolerances is below 100% of S_rated, i.e. P is limited
+    whatever the measurement errors (V > 255.65 V with P 4% and V 2.3 V;
+    V > 253.35 V with P tolerance only). rule 'voltage': V > 253 V.
+    """
+    rule = rule or CONFORMANCE["ZONE_RULE"]
+    v = _arr(v)
+    with np.errstate(invalid="ignore"):
+        if rule == "voltage":
+            return v > _VW["V1"]
+        if rule == "band":
+            return vw_ceiling(v, s_rated, p_tol, v_tol) < _arr(s_rated) * (1 - 1e-9)
+    raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
+
+
+def vw_ceiling_sql(v_col, s_col, p_tol=None, v_tol=None):
+    """SQL twin of vw_ceiling()."""
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
+    dv = v_tol * CONFORMANCE["V_NOMINAL"]
+    vx = f"({v_col} - {dv})" if dv else v_col
+    return f"(({vw_max_p_sql(vx, s_col)}) + {p_tol} * {s_col})"
+
+
+def vw_exposed_sql(v_col, s_col, p_tol=None, v_tol=None, rule=None):
+    """SQL twin of vw_exposed() (boolean expression)."""
+    rule = rule or CONFORMANCE["ZONE_RULE"]
+    if rule == "voltage":
+        return f"({v_col} > {_VW['V1']})"
+    if rule == "band":
+        return f"({vw_ceiling_sql(v_col, s_col, p_tol, v_tol)} < {s_col} * (1 - 1e-9))"
+    raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
+
+
 # ===========================================================================
 # 3. AS/NZS 4777.2:2020 FIGURE 2.1 MINIMUM REACTIVE-POWER CAPABILITY
 # ===========================================================================
