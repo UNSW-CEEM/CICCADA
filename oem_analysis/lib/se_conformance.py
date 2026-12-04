@@ -8,9 +8,9 @@ Every normative expression comes from ``bms_sa_review.shared.as4777_curves`` -- 
 
 Volt-VAr metrics (conformance rework)
 -------------------------------------
-``voltvar_zone_counts`` / ``voltvar_metrics`` give the shared zones, categories, three metrics and site tags (bms_sa_review/shared). 
-The functions below that (``voltvar_site_day`` and the measures) are the legacy path, 
-kept for back-comparison. 
+``voltvar_zone_counts`` / ``voltvar_metrics`` give the shared zones, categories, three metrics and site tags (bms_sa_review/shared).
+The functions below that (``voltvar_site_day`` and the measures) are the legacy path,
+kept for back-comparison.
 See the DATA LIMITATION note above voltvar_zone_counts.
 """
 
@@ -291,14 +291,14 @@ def voltvar_site_day(
 # VOLT-VAR: SHARED ZONES, CATEGORIES AND METRICS
 # ═══════════════════════════════════════════════════════════════════════════
 #
-# Same rules and metrics as Solar Analytics (bms_sa_review/shared: as4777_curves, # vvar_sql, vvar_metrics). 
-# The OEM conventions are applied unchanged: 
-# Q orientation (config.reactive_orientation), 
-# voltage aggregation, 
+# Same rules and metrics as Solar Analytics (bms_sa_review/shared: as4777_curves, # vvar_sql, vvar_metrics).
+# The OEM conventions are applied unchanged:
+# Q orientation (config.reactive_orientation),
+# voltage aggregation,
 # s_99 rating,
-# cohort filters. 
+# cohort filters.
 #############################################################################
-# DATA LIMITATION (read before comparing with Solar Analytics): 
+# DATA LIMITATION (read before comparing with Solar Analytics):
 # OEM telemetry often stops when the inverter sleeps.
 # The median site reports about half of the day's intervals, almost none at
 # night (roughly 20:00 to 05:00 AEST); only a small share of sites report
@@ -307,7 +307,7 @@ def voltvar_site_day(
 # So the non-conformance frequency and the voltage exposure are taken over
 # (mostly daylight) reported intervals: both read HIGHER than they would with
 # night data, and night failures (e.g. voltage deadband offsets) are not seen.
-# The required response rate and the legacy conformance rate use daytime intervals anyway and are not affected. 
+# The required response rate and the legacy conformance rate use daytime intervals anyway and are not affected.
 # `coverage` (= valid / calendar intervals) is reported for every site-month so the limitation stays visible.
 
 
@@ -417,7 +417,9 @@ def voltvar_metrics(
     if counts is None:
         counts = voltvar_zone_counts(con, config, tol)
     if by == "site":
-        meta = counts.groupby("site_alias", as_index=False)[["state", "is_three_phase"]].first()
+        meta = counts.groupby("site_alias", as_index=False)[
+            ["state", "is_three_phase"]
+        ].first()
         counts = sum_counts(counts, by=["site_alias"]).merge(meta, on="site_alias")
     elif by != "site_month":
         raise ValueError("by must be 'site' or 'site_month'")

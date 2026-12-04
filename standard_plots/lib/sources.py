@@ -585,7 +585,6 @@ def _milestone3_sql(tol: float) -> str:
     return milestone3_sql_category("V", "P", "Q", "S", tol)
 
 
-
 def find_examples(
     month: str,
     n: int = 3,
@@ -999,7 +998,13 @@ def category_counts(
         ]
         + [
             f"count(*) FILTER (WHERE valid AND milestone3_category = '{c}') AS milestone3_{c}"
-            for c in ("adverse", "inactive", "significant_shortfall", "near_conformant", "surplus")
+            for c in (
+                "adverse",
+                "inactive",
+                "significant_shortfall",
+                "near_conformant",
+                "surplus",
+            )
         ]
         + lc
         + vc

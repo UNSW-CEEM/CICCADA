@@ -49,7 +49,11 @@ __all__ = [
 
 #: Display order everywhere: the published Milestone #3 method first, then the two new ones.
 #: (legacy_conformance_rate stays available: pass metrics=... to compare with it.)
-METRICS = ("milestone3_conformance_rate", "nonconformance_frequency", "required_response_rate")
+METRICS = (
+    "milestone3_conformance_rate",
+    "nonconformance_frequency",
+    "required_response_rate",
+)
 SHORT = {
     "milestone3_conformance_rate": "Milestone #3",
     "legacy_conformance_rate": "legacy",
@@ -77,8 +81,9 @@ def _wrapped_summary(vv, width: int = 78) -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 # G.0 Which sites change tag
 # ═══════════════════════════════════════════════════════════════════════════
-def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
-               extra=()) -> pd.DataFrame:
+def flip_table(
+    metrics: pd.DataFrame, a: str, b: str, key: str = "site_id", extra=()
+) -> pd.DataFrame:
     """
     One row per site: tag under metric `a` and `b`, a `change` label
     ('legacy conformant -> required response non-conformant', ..., 'same: conformant', ...),
@@ -98,13 +103,20 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
     tot = fails.sum(axis=1).replace(0, np.nan)
     for z in ZONES:
         m[f"failures_in_zone_{ZONE_NAMES[z]}_%"] = (100 * m[f"fail_{z}"] / tot).round(1)
-    keep = (
-        [key, *extra, "change", f"{a}_verdict", f"{b}_verdict",
-         "legacy_nonconformance_rate", "nonconformance_frequency",
-         "required_response_nonconformance_rate", "voltage_exposure", "coverage",
-         "n_valid", "n_A"]
-        + [f"failures_in_zone_{ZONE_NAMES[z]}_%" for z in ZONES]
-    )
+    keep = [
+        key,
+        *extra,
+        "change",
+        f"{a}_verdict",
+        f"{b}_verdict",
+        "legacy_nonconformance_rate",
+        "nonconformance_frequency",
+        "required_response_nonconformance_rate",
+        "voltage_exposure",
+        "coverage",
+        "n_valid",
+        "n_A",
+    ] + [f"failures_in_zone_{ZONE_NAMES[z]}_%" for z in ZONES]
     seen = []
     for c in keep:
         if c in m.columns and c not in seen:
@@ -112,8 +124,9 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
     return m[seen]
 
 
-def pick_examples(flips: pd.DataFrame, n_changed: int = 4, n_same: int = 2,
-                  seed: int = 0) -> pd.DataFrame:
+def pick_examples(
+    flips: pd.DataFrame, n_changed: int = 4, n_same: int = 2, seed: int = 0
+) -> pd.DataFrame:
     """
     Up to `n_changed` sites per changed class and `n_same` per unchanged class,
     preferring sites with many zone A (response required) intervals, so the
@@ -128,14 +141,20 @@ def pick_examples(flips: pd.DataFrame, n_changed: int = 4, n_same: int = 2,
         return flips.head(0)
     out = pd.concat(picks, ignore_index=True)
     order = out.change.str.startswith("same:")
-    return (out.assign(_o=order).sort_values(["_o", "change"])
-            .drop(columns="_o").reset_index(drop=True))
+    return (
+        out.assign(_o=order)
+        .sort_values(["_o", "change"])
+        .drop(columns="_o")
+        .reset_index(drop=True)
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 # G.1 / G.2 Side-by-side figures (standard_plots building blocks)
 # ═══════════════════════════════════════════════════════════════════════════
-def plot_metric_comparison_day(df, info, metrics=METRICS, tol=None, failure_definition=None):
+def plot_metric_comparison_day(
+    df, info, metrics=METRICS, tol=None, failure_definition=None
+):
     """
     One site-day, one column per metric. Top (shared): voltage and active
     power. Per column: the Q panel (accepted band; hatched = not counted by
@@ -147,7 +166,9 @@ def plot_metric_comparison_day(df, info, metrics=METRICS, tol=None, failure_defi
     vvs = [A.assess_voltvar(day, m, tol, failure_definition) for m in metrics]
     n = len(metrics)
     fig = plt.figure(figsize=(6.2 * n, 13))
-    gs = fig.add_gridspec(4, n, height_ratios=[1.3, 1.3, 2.4, 1.2], hspace=0.12, wspace=0.28)
+    gs = fig.add_gridspec(
+        4, n, height_ratios=[1.3, 1.3, 2.4, 1.2], hspace=0.12, wspace=0.28
+    )
     a_v = fig.add_subplot(gs[0, :])
     a_p = fig.add_subplot(gs[1, :], sharex=a_v)
     A.panel_voltage(a_v, day, "voltvar")
@@ -173,13 +194,18 @@ def plot_metric_comparison_day(df, info, metrics=METRICS, tol=None, failure_defi
     fig.suptitle(
         f"Same intervals, three ways of counting\n{info.get('label', '')}  ·  {info.get('date', '')}"
         f"  ·  rating {info['rating_kva']:g} kVA ({info.get('rating_basis', '')})",
-        x=0.06, ha="left", y=0.995, fontsize=10.5,
+        x=0.06,
+        ha="left",
+        y=0.995,
+        fontsize=10.5,
     )
     fig.subplots_adjust(top=0.93, bottom=0.05, left=0.06, right=0.96)
     return fig
 
 
-def plot_qv_metric_comparison(df, info, metrics=METRICS, tol=None, failure_definition=None):
+def plot_qv_metric_comparison(
+    df, info, metrics=METRICS, tol=None, failure_definition=None
+):
     """
     One site, several days (e.g. a month), one Q-V panel per metric with the
     standard_plots Q-V axes (curve, tolerance band, dashed 44% line). Points:
@@ -194,36 +220,97 @@ def plot_qv_metric_comparison(df, info, metrics=METRICS, tol=None, failure_defin
         tol_used = vv.attrs["tol"]
         B.qv_axes(ax, window=False, cap=True, tol=tol_used)
         V, Q = day.v.to_numpy(), vv.q.to_numpy()
-        valid, counted, fail = (vv[c].to_numpy(bool) for c in ("valid", "counted", "failure"))
+        valid, counted, fail = (
+            vv[c].to_numpy(bool) for c in ("valid", "counted", "failure")
+        )
         nc = valid & ~counted
-        ax.scatter(V[nc], Q[nc], s=7, facecolors="none", edgecolors=PAL.NOT_COUNTED,
-                   lw=0.5, alpha=0.5, zorder=2)
+        ax.scatter(
+            V[nc],
+            Q[nc],
+            s=7,
+            facecolors="none",
+            edgecolors=PAL.NOT_COUNTED,
+            lw=0.5,
+            alpha=0.5,
+            zorder=2,
+        )
         ok = counted & ~fail
-        ax.scatter(V[ok], Q[ok], s=8, color=PAL.STATUS["conformant"], alpha=0.45, lw=0, zorder=3)
-        ax.scatter(V[fail], Q[fail], s=8, color=PAL.STATUS["nonconformant"], alpha=0.55, lw=0,
-                   zorder=4)
+        ax.scatter(
+            V[ok],
+            Q[ok],
+            s=8,
+            color=PAL.STATUS["conformant"],
+            alpha=0.45,
+            lw=0,
+            zorder=3,
+        )
+        ax.scatter(
+            V[fail],
+            Q[fail],
+            s=8,
+            color=PAL.STATUS["nonconformant"],
+            alpha=0.55,
+            lw=0,
+            zorder=4,
+        )
         ax.set_title(A.METRIC_LABELS[m], fontsize=10, loc="left")
         ax.text(
-            0.02, 0.02, _wrapped_summary(vv), transform=ax.transAxes, fontsize=6.8,
-            va="bottom", ha="left", bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#CCCCCC"),
+            0.02,
+            0.02,
+            _wrapped_summary(vv),
+            transform=ax.transAxes,
+            fontsize=6.8,
+            va="bottom",
+            ha="left",
+            bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#CCCCCC"),
         )
         if ax is not np.atleast_1d(axes)[0]:
             ax.set_ylabel("")
     handles = [
-        Line2D([], [], ls="", marker="o", color=PAL.STATUS["nonconformant"], label="Counted: failure"),
-        Line2D([], [], ls="", marker="o", color=PAL.STATUS["conformant"], label="Counted: pass"),
-        Line2D([], [], ls="", marker="o", mfc="none", mec=PAL.NOT_COUNTED,
-               label="Not counted by this metric"),
-        Line2D([], [], color=PAL.REFERENCE["required"], ls="--", label="Volt-VAr curve"),
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker="o",
+            color=PAL.STATUS["nonconformant"],
+            label="Counted: failure",
+        ),
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker="o",
+            color=PAL.STATUS["conformant"],
+            label="Counted: pass",
+        ),
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker="o",
+            mfc="none",
+            mec=PAL.NOT_COUNTED,
+            label="Not counted by this metric",
+        ),
+        Line2D(
+            [], [], color=PAL.REFERENCE["required"], ls="--", label="Volt-VAr curve"
+        ),
         Patch(facecolor=PAL.REFERENCE["band"], alpha=0.25, label="± tolerance"),
-        Line2D([], [], color=PAL.REFERENCE["threshold"], ls="--",
-               label="Fig. 2.1 minimum, 20–60% P (−44%)"),
+        Line2D(
+            [],
+            [],
+            color=PAL.REFERENCE["threshold"],
+            ls="--",
+            label="Fig. 2.1 minimum, 20–60% P (−44%)",
+        ),
     ]
     fig.legend(handles=handles, loc="upper right", ncol=3, fontsize=8, frameon=False)
     fig.suptitle(
         f"Q–V, every interval, three ways of counting\n{info.get('label', '')}  ·  {info.get('date', '')}",
-        x=0.04, ha="left", y=0.995, fontsize=10.5,
+        x=0.04,
+        ha="left",
+        y=0.995,
+        fontsize=10.5,
     )
     fig.subplots_adjust(top=0.84, bottom=0.1, left=0.05, right=0.98, wspace=0.08)
     return fig
-

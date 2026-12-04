@@ -30,19 +30,23 @@ EXAMPLES = {
     "m3_pass_both_fail": "Conformant on Milestone #3, non-conformant on both new metrics",
     "m3_fail_new_pass": "Non-conformant on Milestone #3, conformant on at least one new metric",
     "rate_gap": "Non-conformant on Milestone #3 and the required response rate, with a large "
-                "gap between the two failure shares (e.g. 15% vs 50%)",
+    "gap between the two failure shares (e.g. 15% vs 50%)",
     "free_pass": "Free pass: almost never leaves 220-240 V; conformant on Milestone #3 "
-                 "and frequency without ever being asked to respond; not assessable on "
-                 "the required response rate",
+    "and frequency without ever being asked to respond; not assessable on "
+    "the required response rate",
     "clean": "Clean responder: conformant on all three metrics",
     "m3_circle": "Above 80% P: Milestone #3 reads Figure 2.1 as the circle sqrt(S^2 - P^2) at the "
-                 "measured P, so a high-P inverter that does not cut P to make room for Q passes; "
-                 "the new rules require the full curve (reactive power priority, Cl. 3.3.2.3)",
+    "measured P, so a high-P inverter that does not cut P to make room for Q passes; "
+    "the new rules require the full curve (reactive power priority, Cl. 3.3.2.3)",
 }
 #: Extra kinds, not in the default loop: "volt_watt" (above 253 V, P >= 20%) and
 #: "tolerance" (conformant everywhere with many voltage deadband intervals).
 EXTRA_KINDS = ("volt_watt", "tolerance")
-METRICS = ("milestone3_conformance_rate", "nonconformance_frequency", "required_response_rate")
+METRICS = (
+    "milestone3_conformance_rate",
+    "nonconformance_frequency",
+    "required_response_rate",
+)
 #: Failure-share column per metric (all failure shares).
 SHARE = {
     "milestone3_conformance_rate": "milestone3_nonconformance_rate",
@@ -57,8 +61,14 @@ MIN_GAP = 0.25
 # ---------------------------------------------------------------------------
 # 1. One month, every site: counts and the three metrics
 # ---------------------------------------------------------------------------
-def scan_month(month: str, tol: float | None = None, site_ids=None, n_parts: int = 4,
-               cache_dir=None, **category_counts_options) -> pd.DataFrame:
+def scan_month(
+    month: str,
+    tol: float | None = None,
+    site_ids=None,
+    n_parts: int = 4,
+    cache_dir=None,
+    **category_counts_options,
+) -> pd.DataFrame:
     """
     One row per site: zone counts, all metrics and tags, failure-share gaps.
 
@@ -70,13 +80,21 @@ def scan_month(month: str, tol: float | None = None, site_ids=None, n_parts: int
 
     from shared.ciccada_config import CONFORMANCE
     from shared.vvar_metrics import conformance_metrics
+
     from standard_plots.lib import sources as S
 
     tol = CONFORMANCE["TOL_DEFAULT"] if tol is None else tol
     cache = None
     if cache_dir is not None:
-        tag = "all" if site_ids is None else f"n{len(site_ids)}_{sum(map(int, site_ids)) % 100000}"
-        cache = Path(cache_dir) / f"site_examples_counts_{month}_tol{int(round(tol * 100))}_{tag}.parquet"
+        tag = (
+            "all"
+            if site_ids is None
+            else f"n{len(site_ids)}_{sum(map(int, site_ids)) % 100000}"
+        )
+        cache = (
+            Path(cache_dir)
+            / f"site_examples_counts_{month}_tol{int(round(tol * 100))}_{tag}.parquet"
+        )
     counts = pd.read_parquet(cache) if cache is not None and cache.exists() else None
     if counts is not None and "n_m3_circle_pass" not in counts.columns:
         counts = None  # cache from an older version: rebuild
@@ -87,8 +105,13 @@ def scan_month(month: str, tol: float | None = None, site_ids=None, n_parts: int
         site_ids = sorted(map(int, site_ids))
         parts = [site_ids[i::n_parts] for i in range(n_parts)]
         counts = pd.concat(
-            [S.category_counts(month, tol=tol, site_ids=ids, **category_counts_options)
-             for ids in parts if ids],
+            [
+                S.category_counts(
+                    month, tol=tol, site_ids=ids, **category_counts_options
+                )
+                for ids in parts
+                if ids
+            ],
             ignore_index=True,
         )
         if cache is not None:
@@ -96,16 +119,22 @@ def scan_month(month: str, tol: float | None = None, site_ids=None, n_parts: int
             counts.to_parquet(cache)
     m = conformance_metrics(counts)
     m["deadband_violations"] = m.get("n_B_voltage_deadband_violation", 0) + m.get(
-        "n_D_voltage_deadband_violation", 0)
-    m["deadband_violation_share"] = m["deadband_violations"] / m["n_valid"].where(m["n_valid"] > 0)
+        "n_D_voltage_deadband_violation", 0
+    )
+    m["deadband_violation_share"] = m["deadband_violations"] / m["n_valid"].where(
+        m["n_valid"] > 0
+    )
     m3 = m[SHARE["milestone3_conformance_rate"]]
     m["gap_rr_vs_m3"] = m[SHARE["required_response_rate"]] - m3
     m["gap_freq_vs_m3"] = m[SHARE["nonconformance_frequency"]] - m3
     return m
 
 
-def tag_crosstab(m: pd.DataFrame, a: str = "milestone3_conformance_rate",
-                 b: str = "required_response_rate") -> pd.DataFrame:
+def tag_crosstab(
+    m: pd.DataFrame,
+    a: str = "milestone3_conformance_rate",
+    b: str = "required_response_rate",
+) -> pd.DataFrame:
     """Sites by tag under metric `a` (rows) and metric `b` (columns)."""
     return pd.crosstab(m[f"{a}_verdict"], m[f"{b}_verdict"], margins=True)
 
@@ -126,7 +155,9 @@ def candidates(m: pd.DataFrame, kind: str, n: int = 8) -> pd.DataFrame:
         return c.sort_values("gap_freq_vs_m3", ascending=False).head(n)
     if kind == "m3_pass_both_fail":
         c = m[ok(M3) & bad(FQ) & bad(RR) & enough]
-        return c.sort_values(["gap_rr_vs_m3", "gap_freq_vs_m3"], ascending=False).head(n)
+        return c.sort_values(["gap_rr_vs_m3", "gap_freq_vs_m3"], ascending=False).head(
+            n
+        )
     if kind == "m3_fail_new_pass":
         c = m[bad(M3) & (ok(FQ) | ok(RR)) & enough]
         return c.sort_values("gap_rr_vs_m3", ascending=True).head(n)
@@ -139,18 +170,29 @@ def candidates(m: pd.DataFrame, kind: str, n: int = 8) -> pd.DataFrame:
         # zone A failures that Milestone #3 passes only because of the circle
         c = m[(m["n_m3_circle_pass"] >= 30) & enough]
         share = m["n_m3_circle_pass"] / m["fail_A"].where(m["fail_A"] > 0)
-        return (c.assign(_ok=ok(M3), _s=share).sort_values(["_ok", "_s"], ascending=False)
-                .head(n).drop(columns=["_ok", "_s"]))
+        return (
+            c.assign(_ok=ok(M3), _s=share)
+            .sort_values(["_ok", "_s"], ascending=False)
+            .head(n)
+            .drop(columns=["_ok", "_s"])
+        )
     if kind == "free_pass":
         c = m[na(RR) & ok(M3) & ok(FQ) & enough & (m["n_legacy_total"] > 1000)]
-        return c.sort_values(["voltage_exposure", "n_legacy_total"], ascending=[True, False]).head(n)
+        return c.sort_values(
+            ["voltage_exposure", "n_legacy_total"], ascending=[True, False]
+        ).head(n)
     if kind == "clean":
         c = m[ok(M3) & ok(RR) & ok(FQ) & enough]
         return c.sort_values("n_A", ascending=False).head(n)
     if kind == "tolerance":
         c = m[ok(M3) & ok(RR) & ok(FQ) & enough & (m["voltage_exposure"] >= 0.05)]
         dead = (m["n_B"] + m["n_D"]) / m["n_valid"].where(m["n_valid"] > 0)
-        return c.assign(_dead=dead).sort_values("_dead", ascending=False).head(n).drop(columns="_dead")
+        return (
+            c.assign(_dead=dead)
+            .sort_values("_dead", ascending=False)
+            .head(n)
+            .drop(columns="_dead")
+        )
     if kind == "volt_watt":
         col = "vw_conformant" if "vw_conformant" in m.columns else "n_A"
         c = m[(m[col] > 0) & enough]
@@ -202,12 +244,20 @@ def pick_day(vv: pd.DataFrame, kind: str) -> str | None:
     elif kind == "m3_pass_freq_fail":
         s = g.apply(lambda d: (d.new_fail & ~d.m3_fail).sum())
     elif kind == "m3_pass_both_fail":
-        s = g.apply(lambda d: (d.new_fail & ~d.m3_fail).sum() + d.rr_fail.sum()).where(nA >= 6)
+        s = g.apply(lambda d: (d.new_fail & ~d.m3_fail).sum() + d.rr_fail.sum()).where(
+            nA >= 6
+        )
     elif kind == "m3_fail_new_pass":
         s = g.apply(lambda d: (d.m3_fail & ~d.new_fail).sum() + d.m3_fail.sum() / 10)
     elif kind == "m3_circle":
-        s = g.apply(lambda d: ((d.zone == "A") & (d.p_pct.abs() > 80) & d.new_fail
-                               & d.milestone3_category.isna()).sum())
+        s = g.apply(
+            lambda d: (
+                (d.zone == "A")
+                & (d.p_pct.abs() > 80)
+                & d.new_fail
+                & d.milestone3_category.isna()
+            ).sum()
+        )
     elif kind == "free_pass":
         s = g["p_pct"].sum()
     elif kind == "clean":
@@ -238,8 +288,15 @@ def mask_nights(df: pd.DataFrame, info: dict, threshold=0.01):
     return df[df["t_aest"].isin(awake)].copy()
 
 
-def find_example(m: pd.DataFrame, kind: str, month: str, label: str,
-                 tol: float | None = None, n_try: int = 8, exclude=()) -> dict | None:
+def find_example(
+    m: pd.DataFrame,
+    kind: str,
+    month: str,
+    label: str,
+    tol: float | None = None,
+    n_try: int = 8,
+    exclude=(),
+) -> dict | None:
     """First candidate site (not in `exclude`) with a qualifying day: site, date, frames (anonymised)."""
     for site_id in candidates(m, kind, n_try + len(exclude))["site_id"]:
         if int(site_id) in set(map(int, exclude)):
@@ -252,9 +309,17 @@ def find_example(m: pd.DataFrame, kind: str, month: str, label: str,
         if date is None:
             continue
         d, anon = day_frame(df, info, date, label)
-        return {"kind": kind, "label": label, "site_id": int(site_id), "date": date,
-                "day_df": d, "info": anon, "month_df": df,
-                "month_info": {**anon, "date": month}, "what": EXAMPLES.get(kind, kind)}
+        return {
+            "kind": kind,
+            "label": label,
+            "site_id": int(site_id),
+            "date": date,
+            "day_df": d,
+            "info": anon,
+            "month_df": df,
+            "month_info": {**anon, "date": month},
+            "what": EXAMPLES.get(kind, kind),
+        }
     return None
 
 
@@ -268,7 +333,9 @@ def summary(found: dict, m: pd.DataFrame) -> pd.DataFrame:
         row = {"label": ex["label"], "kind": ex["kind"], "date": ex["date"]}
         for k in METRICS:
             row[f"{k}_tag"] = r[f"{k}_verdict"]
-            row[f"{SHARE[k]}_pct"] = round(100 * r[SHARE[k]], 1) if pd.notna(r[SHARE[k]]) else np.nan
+            row[f"{SHARE[k]}_pct"] = (
+                round(100 * r[SHARE[k]], 1) if pd.notna(r[SHARE[k]]) else np.nan
+            )
         row["voltage_exposure_pct"] = round(100 * r["voltage_exposure"], 1)
         rows.append(row)
     return pd.DataFrame(rows)

@@ -29,8 +29,15 @@ import conformance_queries as cq
 SOURCES = ("conformance_voltvar_zones", "conformance_voltvar")
 
 
-def site_results(aq, config, source="conformance_voltvar_zones", metric=None, tol=None,
-                 failure_definition=None, **metric_options):
+def site_results(
+    aq,
+    config,
+    source="conformance_voltvar_zones",
+    metric=None,
+    tol=None,
+    failure_definition=None,
+    **metric_options,
+):
     """
     Returns (sites, all_metrics):
       sites        one row per site for `metric`, in the generic columns
@@ -46,8 +53,9 @@ def site_results(aq, config, source="conformance_voltvar_zones", metric=None, to
     metric = metric or CONFORMANCE["METRIC_DEFAULT"]
     if source == "conformance_voltvar_zones":
         zc = cq.fetch_vvar_zone_counts(aq, config, tol=tol)
-        sites = cm.prepare_vvar_metrics(zc, metric=metric,
-                                        failure_definition=failure_definition, **metric_options)
+        sites = cm.prepare_vvar_metrics(
+            zc, metric=metric, failure_definition=failure_definition, **metric_options
+        )
         everything = cm.vvar_site_metrics(zc, failure_definition, **metric_options)
         return sites, everything
     if source == "conformance_voltvar":
@@ -58,7 +66,9 @@ def site_results(aq, config, source="conformance_voltvar_zones", metric=None, to
                 f"{metric!r}"
             )
         if tol not in (None, 0.04):
-            raise ValueError("the original conformance_voltvar table was built at tol 4% only")
+            raise ValueError(
+                "the original conformance_voltvar table was built at tol 4% only"
+            )
         if failure_definition not in (None, "reduced"):
             raise ValueError("the original table has the legacy failure buckets only")
         sites = cm.prepare_vvar_conformance(cq.fetch_vvar_site_year(aq, config), config)
@@ -71,8 +81,10 @@ def describe(config, source, metric, tol, failure_definition) -> str:
     """One line for figure titles and printouts."""
     table = config.tables[source]
     tol_txt = "4%" if tol in (None, 0.04) else f"{tol:.0%}"
-    return (f"{metric} · tol {tol_txt} · failure definition {failure_definition or 'reduced'}"
-            f" · {table} · years {', '.join(map(str, config.years))} · {config.day_night}")
+    return (
+        f"{metric} · tol {tol_txt} · failure definition {failure_definition or 'reduced'}"
+        f" · {table} · years {', '.join(map(str, config.years))} · {config.day_night}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -102,9 +114,12 @@ def site_month_frame(site_id, month, allow_athena=False):
     """One AEST month ('YYYY-MM'): local store first, Athena only if allowed."""
     from standard_plots.lib import sources as S
 
-    return _load(lambda s, m: S.load_month(s, m, "local"),
-                 lambda s, m: S.load_month(s, m, "aws"),
-                 (int(site_id), str(month)), allow_athena)
+    return _load(
+        lambda s, m: S.load_month(s, m, "local"),
+        lambda s, m: S.load_month(s, m, "aws"),
+        (int(site_id), str(month)),
+        allow_athena,
+    )
 
 
 def best_day(aq, config, site_id, tol=None):

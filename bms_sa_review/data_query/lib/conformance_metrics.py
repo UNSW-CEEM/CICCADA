@@ -68,7 +68,9 @@ def prepare_vvar_conformance(vvar_site_year, config, min_intervals=None):
     )
 
 
-def vvar_site_metrics(zone_counts, failure_definition=None, by=("site_id",), **metric_options):
+def vvar_site_metrics(
+    zone_counts, failure_definition=None, by=("site_id",), **metric_options
+):
     """
     All three Volt-VAr metrics, tags, voltage exposure, coverage and the zone
     counts, one row per `by` group (default: one row per site over the selected
@@ -83,7 +85,9 @@ def vvar_site_metrics(zone_counts, failure_definition=None, by=("site_id",), **m
 
     failure_definition = failure_definition or CONFORMANCE["FAILURE_DEFINITION_DEFAULT"]
     counts = sum_counts(zone_counts, by=list(by))
-    out = conformance_metrics(counts, failure_definition=failure_definition, **metric_options)
+    out = conformance_metrics(
+        counts, failure_definition=failure_definition, **metric_options
+    )
     out["tol"] = float(zone_counts["tol"].iloc[0]) if len(zone_counts) else np.nan
     return out
 
@@ -157,27 +161,41 @@ def vvar_metric_overview(site_metrics):
 
     pooled = {
         "nonconformance_frequency": (
-            sum(site_metrics[f"fail_{z}"] for z in "ABCD"), site_metrics["n_valid"]),
+            sum(site_metrics[f"fail_{z}"] for z in "ABCD"),
+            site_metrics["n_valid"],
+        ),
         "required_response_rate": (
-            site_metrics["fail_A"] + site_metrics["fail_C"], site_metrics["required_response_denominator"]),
+            site_metrics["fail_A"] + site_metrics["fail_C"],
+            site_metrics["required_response_denominator"],
+        ),
         "legacy_conformance_rate": (
-            site_metrics["n_legacy_fail"], site_metrics["n_legacy_total"]),
+            site_metrics["n_legacy_fail"],
+            site_metrics["n_legacy_total"],
+        ),
     }
     rows = []
-    for metric in ("legacy_conformance_rate", "nonconformance_frequency",
-                   "required_response_rate"):
+    for metric in (
+        "legacy_conformance_rate",
+        "nonconformance_frequency",
+        "required_response_rate",
+    ):
         c = metric_columns(metric)
         ok = site_metrics[c["assessable"]].astype(bool)
         num, den = pooled[metric]
-        rows.append({
-            "metric": metric,
-            "n_assessable_sites": int(ok.sum()),
-            "n_not_assessable": int((~ok).sum()),
-            "sites_conformant_pct": 100 * float((site_metrics.loc[ok, c["verdict"]]
-                                                 == "conformant").mean()),
-            "median_site_share_pct": 100 * float(site_metrics.loc[ok, c["share"]].median()),
-            "pooled_share_pct": 100 * float(num[ok].sum() / den[ok].sum()) if den[ok].sum() else np.nan,
-        })
+        rows.append(
+            {
+                "metric": metric,
+                "n_assessable_sites": int(ok.sum()),
+                "n_not_assessable": int((~ok).sum()),
+                "sites_conformant_pct": 100
+                * float((site_metrics.loc[ok, c["verdict"]] == "conformant").mean()),
+                "median_site_share_pct": 100
+                * float(site_metrics.loc[ok, c["share"]].median()),
+                "pooled_share_pct": 100 * float(num[ok].sum() / den[ok].sum())
+                if den[ok].sum()
+                else np.nan,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -199,32 +217,54 @@ def vvar_legacy_to_required_response_steps(site_metrics, threshold=None):
     """
     from bms_sa_review.shared.ciccada_config import CONFORMANCE
 
-    threshold = CONFORMANCE["REQUIRED_RESPONSE_THRESHOLD"] if threshold is None else threshold
+    threshold = (
+        CONFORMANCE["REQUIRED_RESPONSE_THRESHOLD"] if threshold is None else threshold
+    )
     d = site_metrics[
         site_metrics["legacy_conformance_rate_assessable"].astype(bool)
         & site_metrics["required_response_rate_assessable"].astype(bool)
     ]
     steps = [
-        ("1 legacy", "legacy failures / zones A + B (P >= 20%, any voltage)",
-         d["n_legacy_fail"], d["n_legacy_total"]),
-        ("2 drop zone B", "legacy failures / zone A (response required) only",
-         d["n_legacy_fail"], d["n_A"]),
-        ("3 new categories", "zone A failures (rework categories) / zone A",
-         d["fail_A"], d["n_A"]),
-        ("4 add zone C = required response", "(zone A + zone C failures) / (zone A + zone C failures)",
-         d["fail_A"] + d["fail_C"], d["n_A"] + d["fail_C"]),
+        (
+            "1 legacy",
+            "legacy failures / zones A + B (P >= 20%, any voltage)",
+            d["n_legacy_fail"],
+            d["n_legacy_total"],
+        ),
+        (
+            "2 drop zone B",
+            "legacy failures / zone A (response required) only",
+            d["n_legacy_fail"],
+            d["n_A"],
+        ),
+        (
+            "3 new categories",
+            "zone A failures (rework categories) / zone A",
+            d["fail_A"],
+            d["n_A"],
+        ),
+        (
+            "4 add zone C = required response",
+            "(zone A + zone C failures) / (zone A + zone C failures)",
+            d["fail_A"] + d["fail_C"],
+            d["n_A"] + d["fail_C"],
+        ),
     ]
     rows = []
     for step, what, num, den in steps:
         share = num / den.where(den > 0)
-        rows.append({
-            "step": step,
-            "what changes": what,
-            "n_sites": int(len(d)),
-            "sites_conformant_pct": 100 * float((share <= threshold).mean()),
-            "median_site_share_pct": 100 * float(share.median()),
-            "pooled_share_pct": 100 * float(num.sum() / den.sum()) if den.sum() else np.nan,
-        })
+        rows.append(
+            {
+                "step": step,
+                "what changes": what,
+                "n_sites": int(len(d)),
+                "sites_conformant_pct": 100 * float((share <= threshold).mean()),
+                "median_site_share_pct": 100 * float(share.median()),
+                "pooled_share_pct": 100 * float(num.sum() / den.sum())
+                if den.sum()
+                else np.nan,
+            }
+        )
     out = pd.DataFrame(rows)
     out.attrs["zone_B_share_of_legacy_denominator_median_pct"] = 100 * float(
         (d["n_B"] / d["n_legacy_total"].where(d["n_legacy_total"] > 0)).median()

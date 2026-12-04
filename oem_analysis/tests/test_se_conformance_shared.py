@@ -28,9 +28,10 @@ os.environ.setdefault("CICCADA_SE_DATA_ROOT", str(_REPO_ROOT / "_no_data"))
 
 duckdb = pytest.importorskip("duckdb")
 
+from shared.vvar_metrics import score_intervals, zone_counts  # noqa: E402
+
 from oem_analysis.lib import se_conformance as SC  # noqa: E402
 from oem_analysis.lib import se_params  # noqa: E402
-from shared.vvar_metrics import score_intervals, zone_counts  # noqa: E402
 
 
 def _fake_con(seed=3, n_sites=5, days=3):
@@ -46,7 +47,9 @@ def _fake_con(seed=3, n_sites=5, days=3):
         v = 236 + 12 * sun + rng.normal(0, 2.5, len(t)) - 18 * (k == 3) * (hour < 9)
         p = S * sun * rng.uniform(0.5, 1.0, len(t))
         gain = [-1.0, 0.0, 0.6, -0.8, 0.2][k]
-        q = gain * np.clip((v - 240) / 18, 0, 1) * 0.6 * S + rng.normal(0, 0.03 * S, len(t))
+        q = gain * np.clip((v - 240) / 18, 0, 1) * 0.6 * S + rng.normal(
+            0, 0.03 * S, len(t)
+        )
         d = pd.DataFrame(
             {
                 "site_alias": alias,
@@ -92,17 +95,33 @@ def test_zone_counts_match_shared_python(tol):
         columns={"V_mean": "V", "s_99": "s_rated"}
     )
     df["day"] = df.ts_aest.dt.date
-    py = zone_counts(score_intervals(df, tol=tol), by=["site_alias"]).set_index("site_alias").sort_index()
+    py = (
+        zone_counts(score_intervals(df, tol=tol), by=["site_alias"])
+        .set_index("site_alias")
+        .sort_index()
+    )
     cols = [c for c in py.columns if c.startswith("n_") and c in sql.columns]
-    assert {"n_A_adverse", "n_B_voltage_deadband_violation", "n_days_A", "n_legacy_fail"} <= set(cols)
+    assert {
+        "n_A_adverse",
+        "n_B_voltage_deadband_violation",
+        "n_days_A",
+        "n_legacy_fail",
+    } <= set(cols)
     pd.testing.assert_frame_equal(sql[cols].astype("int64"), py[cols].astype("int64"))
 
 
 def test_legacy_columns_equal_the_legacy_path():
     con, _, _ = _fake_con()
     zc = SC.voltvar_zone_counts(con, CFG).set_index("site_alias").sort_index()
-    sd = SC.voltvar_site_day(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
-    fails = sd[["Q_adverse_count", "Q_inactive_count", "Q_significant_shortfall_count"]].sum(axis=1)
+    sd = (
+        SC.voltvar_site_day(con, CFG)
+        .groupby("site_alias")
+        .sum(numeric_only=True)
+        .sort_index()
+    )
+    fails = sd[
+        ["Q_adverse_count", "Q_inactive_count", "Q_significant_shortfall_count"]
+    ].sum(axis=1)
     assert (zc.n_legacy_total == sd.total_count).all()
     assert (zc.n_legacy_fail == fails).all()
 
@@ -111,5 +130,13 @@ def test_metrics_report_coverage_and_tags():
     con, _, _ = _fake_con()
     m = SC.voltvar_metrics(con, CFG)
     assert m.coverage.between(0, 1).all() and m.coverage.median() < 0.8  # daylight only
-    for metric in ("nonconformance_frequency", "required_response_rate", "legacy_conformance_rate"):
-        assert m[f"{metric}_verdict"].isin(["conformant", "non-conformant", "not assessable"]).all()
+    for metric in (
+        "nonconformance_frequency",
+        "required_response_rate",
+        "legacy_conformance_rate",
+    ):
+        assert (
+            m[f"{metric}_verdict"]
+            .isin(["conformant", "non-conformant", "not assessable"])
+            .all()
+        )

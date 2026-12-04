@@ -230,7 +230,9 @@ def fetch_vvar_zone_counts(aq, config, tol=None, by=("site_id", "year")):
 
     tol = CONFORMANCE["TOL_DEFAULT"] if tol is None else float(tol)
     if tol not in tuple(CONFORMANCE["TOL_OPTIONS"]):
-        raise ValueError(f"tol must be one of {CONFORMANCE['TOL_OPTIONS']}, got {tol!r}")
+        raise ValueError(
+            f"tol must be one of {CONFORMANCE['TOL_OPTIONS']}, got {tol!r}"
+        )
     by = list(by)
     table = config.tables["conformance_voltvar_zones"]
     cols = zone_count_names(with_days=False) + [
