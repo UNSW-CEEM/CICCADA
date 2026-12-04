@@ -259,9 +259,20 @@ def fetch_vvar_zone_counts(aq, config, tol=None, by=("site_id", "year")):
         database=config.database,
     )
     out["tol"] = tol
-    out["p_tol_vvar"] = 0.0  # Stage 2 tables: built without P or V tolerance
-    out["v_tol"] = 0.0
-    out["zone_rule"] = "voltage"
+    if "all_tolerances" in table:  # rules recorded in the table
+        rules = aq(
+            f"SELECT DISTINCT p_tol_vvar, v_tol, zone_rule FROM {table} "
+            f"WHERE {years_sql(config.years)} AND tol = {tol!r}",
+            database=config.database,
+        )
+        if len(rules) != 1:
+            raise ValueError(f"{table} mixes several rule sets: {rules.to_dict('records')}")
+        for col in ("p_tol_vvar", "v_tol", "zone_rule"):
+            out[col] = rules[col].iloc[0]
+    else:  # _v2: built without P or V tolerance, zones by voltage
+        out["p_tol_vvar"] = 0.0
+        out["v_tol"] = 0.0
+        out["zone_rule"] = "voltage"
     return out
 
 

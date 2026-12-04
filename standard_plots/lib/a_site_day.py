@@ -197,6 +197,7 @@ def prepare(df: pd.DataFrame, rating_kva: float, meta: dict | None = None) -> Si
 # =============================================================================
 #: Display names of the three metrics (explicit, as in ciccada_config.CONFORMANCE).
 METRIC_LABELS = {
+    "assessable_conformance_rate": "Conformance rate (sufficient power)",
     "nonconformance_frequency": "Non-conformance frequency",
     "required_response_rate": "Required response rate",
     "legacy_conformance_rate": "Legacy conformance rate",
@@ -204,6 +205,7 @@ METRIC_LABELS = {
 }
 #: What each metric leaves out (shaded "not counted" in the Q panel).
 NOT_COUNTED_REASON = {
+    "assessable_conformance_rate": "low power, |P| − 4% < 20% (zones C, D)",
     "nonconformance_frequency": None,
     "required_response_rate": "no response required (B, D), low-power passes (C)",
     "legacy_conformance_rate": "low power, P < 20% (zones C, D)",
@@ -318,7 +320,13 @@ def assess_voltvar(
     valid = a.valid.to_numpy(bool)
     zone = a.zone.to_numpy(object)
     if metric == "nonconformance_frequency":
-        counted, fail = valid, new_fail
+        from shared.vvar_metrics import frequency_failure_categories
+
+        counted = valid
+        fail = a.category.isin(frequency_failure_categories(
+            fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"])).to_numpy()
+    elif metric == "assessable_conformance_rate":
+        counted, fail = valid & np.isin(zone, ["A", "B"]), new_fail
     elif metric == "required_response_rate":
         counted = valid & ((zone == "A") | ((zone == "C") & new_fail))
         fail = new_fail
@@ -352,11 +360,11 @@ def metric_summary(vv: pd.DataFrame) -> str:
     pct = lambda x: "–" if pd.isna(x) else f"{100 * x:.1f}%"
     # Every metric is reported the same way: the share of counted intervals that FAIL.
     if metric == "nonconformance_frequency":
-        fails = int(sum(m[f"fail_{z}"] for z in ZONES))
+        fails = int(sum(m[f"ffail_{z}"] for z in ZONES))
         line = (
             f"{METRIC_LABELS[metric]}: {pct(m.nonconformance_frequency)} fail "
             f"({fails} of {int(m.n_valid)} valid intervals; by zone "
-            + "  ".join(f"{z} {int(m[f'fail_{z}'])}" for z in ZONES)
+            + "  ".join(f"{z} {int(m[f'ffail_{z}'])}" for z in ZONES)
             + ")"
         )
     elif metric == "required_response_rate":
@@ -373,6 +381,12 @@ def metric_summary(vv: pd.DataFrame) -> str:
                 f"({fails} of {int(m.required_response_denominator)} counted: zone A {int(m.n_A)} "
                 f"+ failing zone C {int(m.fail_C)})"
             )
+    elif metric == "assessable_conformance_rate":
+        line = (
+            f"{METRIC_LABELS[metric]}: {pct(m.assessable_nonconformance_rate)} fail "
+            f"({int(m.fail_A + m.fail_B)} of {int(m.n_A + m.n_B)} intervals with sufficient "
+            f"power: zone A {int(m.fail_A)} of {int(m.n_A)}, zone B {int(m.fail_B)} of {int(m.n_B)})"
+        )
     elif metric == "milestone3_conformance_rate":
         line = (
             f"{METRIC_LABELS[metric]}: {pct(m.milestone3_nonconformance_rate)} fail "
@@ -423,8 +437,14 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
         {"curve": curve, "ceiling": ceil, "exposed": exposed, "nc_pct": nc}, index=day.t
     )
     if day.p_pot_pct is not None:
+        # Curtailment (measured V): every interval above 253 V, against the
+        # curve at the measured V + P tol (not the tolerance-widened ceiling).
+        limit = vw_ceiling(v, S, v_tol=0.0) / S * 100
+        above = (day.v > VW["V1"]).fillna(False).to_numpy()
         a["curtailed_pct"] = np.where(
-            exposed, np.maximum(0.0, day.p_pot_pct - day.p_pct), 0.0
+            above & (day.p_pct.to_numpy() <= limit),
+            np.maximum(0.0, day.p_pot_pct - day.p_pct),
+            0.0,
         )
     return a
 

@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 
 import pandas as pd
 
-from bms_sa_review.shared.ciccada_config import AS4777, SAI, TABLES
+from bms_sa_review.shared.ciccada_config import AS4777, SAI, TABLES, TABLES_ALL_TOLERANCES  # noqa: F401 (TABLES_ALL_TOLERANCES re-exported for notebooks)
 
 
 @dataclass(frozen=True)

@@ -141,17 +141,24 @@ def plot_voltwatt_curtailment_day(
     vw = as4777["VW"]
     tol = as4777["TOL_FRAC"]
 
-    df["P_ceiling_kW"] = df["V"].apply(lambda v: add_tol_kw(vw_max_p(v, S), S, tol))
+    from shared.as4777_curves import vw_ceiling, vw_exposed
 
-    V1 = vw["V1"]
-    eligible = df["V"] > V1
+    v = df["V"].to_numpy(dtype=float)
+    # Conformance (agreed rules): ceiling = curve at V - V tol, + P tol;
+    # exposed when that ceiling is below 100%.
+    df["P_ceiling_kW"] = vw_ceiling(v, S)
+    conf_exposed = vw_exposed(v, S)
+    # Curtailment (measured V): every interval above 253 V, limit = curve at
+    # the measured V + P tol.
+    df["P_curtailment_limit_kW"] = vw_ceiling(v, S, v_tol=0.0)
+    eligible = df["V"] > vw["V1"]
 
-    nonconformant = eligible & (df["P_kW"] > df["P_ceiling_kW"])
+    nonconformant = conf_exposed & (df["P_kW"] > df["P_ceiling_kW"])
     curtailed = (
         eligible
-        & ~nonconformant
+        & (df["P_kW"] <= df["P_curtailment_limit_kW"])
         & df["P_potential_kW"].notna()
-        & (df["P_potential_kW"] > df["P_ceiling_kW"])
+        & (df["P_potential_kW"] > df["P_curtailment_limit_kW"])
     )
 
     df["curtailed_kW"] = np.where(

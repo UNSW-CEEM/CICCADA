@@ -114,18 +114,20 @@ CONFORMANCE = {
     "MIN_ZONE_A_INTERVALS": 10,
     "MIN_ZONE_A_DAYS": 1,
     # Interval categories (see as4777_curves.vvar_category) that count as a failure.
-    # "reduced" = current Stage 2 headline (adverse + inactive + significant shortfall)
+    # "reduced" = adverse + inactive + significant shortfall (the site classification)
     #   PLUS voltage_deadband_violation (|Q| > tol while 220-240 V, zones B and D),
     #   which the current headline scores as a pass.
     # "strict" = reduced PLUS over_response (Q beyond the curve + tol).
     # "literal" = strict PLUS near_conformant: every interval outside the
     #   accepted band is a failure.
     "FAILURE_DEFINITIONS": {
+        # Site classification (4 Dec 2026): a site is non-conformant if more
+        # than 10% of its timestamps are adverse, inactive or significant
+        # shortfall (= the OEM `reduced_nonconf_count`).
         "reduced": (
             "adverse",
             "inactive",
             "significant_shortfall",
-            "voltage_deadband_violation",
         ),
         "strict": (
             "adverse",
@@ -144,6 +146,12 @@ CONFORMANCE = {
         ),
     },
     "FAILURE_DEFINITION_DEFAULT": "reduced",
+    # Non-conformance frequency counts failures everywhere (incl. the voltage
+    # deadband), so by default it uses "strict" (reduced + voltage deadband
+    # violation + over-response). Its set is the UNION of this and the chosen
+    # failure definition, so "literal" still widens it. None = same as the
+    # failure definition.
+    "FREQUENCY_FAILURE_DEFINITION": "strict",
     # Selectable outputs.
     # Non-conformance frequency: Which sites to fix first (operational view):
     ### Non-conformant intervals as a share of all daily intervals, counting failures anywhere: high or low voltage, deadband, and low power.
@@ -158,18 +166,25 @@ CONFORMANCE = {
     # milestone3_conformance_rate = the original build behind the published
     #   Milestone #3 results (all intervals; failures adverse + inactive +
     #   significant shortfall; larger-edge Q_impact; Figure 2.1 circle above 80% P).
+    # assessable_conformance_rate = the site classification (4 Dec 2026), same as
+    #   the OEM pipeline: timestamps with sufficient power (|P| - P tol >= 20%,
+    #   zones A and B, any voltage), failures = the failure definition
+    #   (default reduced: adverse + inactive + significant shortfall), all
+    #   judged with the agreed band (Q, P, V tolerances).
     "METRICS": (
+        "assessable_conformance_rate",
         "nonconformance_frequency",
         "required_response_rate",
         "legacy_conformance_rate",
         "milestone3_conformance_rate",
     ),
-    "METRIC_DEFAULT": "required_response_rate",
+    "METRIC_DEFAULT": "assessable_conformance_rate",
     # Site tags (conformant / non-conformant / not assessable), one per metric.
     # A site is conformant if its non-conforming share <= the metric's threshold.
     "FREQUENCY_THRESHOLD": 0.10,  # same 10% rule as the original analysis
     "REQUIRED_RESPONSE_THRESHOLD": 0.10,
     "LEGACY_THRESHOLD": 0.10,
+    "ASSESSABLE_THRESHOLD": 0.10,
     "MILESTONE3_THRESHOLD": 0.10,  # the published Milestone #3 10% rule
     # Minimum valid intervals for a non-conformance frequency tag.
     # 0 = no minimum (matches the original analysis); raise for sensitivity.
@@ -224,3 +239,14 @@ REBUILT = {
 
 # Flip the whole analysis back to originals for an A/B comparison.
 TABLES_LEGACY = {k: k for k in TABLES}
+
+# The agreed rules (Q, P, V tolerances; zone rule "band"; Volt-Watt ceiling
+# at V - V tol + P tol, exposure = ceiling below 100%). Built by the Stage 2
+# builders with RULES_ALL_TOLERANCES into NEW *_all_tolerances tables: the _v2 tables and the originals
+# are never written. Use: AnalysisConfig(tables=dict(TABLES_ALL_TOLERANCES)).
+TABLES_ALL_TOLERANCES = {
+    **TABLES,
+    "conformance_voltvar_zones": "conformance_voltvar_zones_all_tolerances",
+    "conformance_voltwatt": "conformance_voltwatt_all_tolerances_flex_included",
+    "conformance_voltwattghi": "conformance_voltwattghi_all_tolerances_flex_included",
+}

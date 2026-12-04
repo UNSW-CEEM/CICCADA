@@ -41,8 +41,14 @@ DEFAULT_SWEEPS: dict[str, dict] = {
         "empirical_limit_basis": "s_max",
         "tolerance_basis": "s_max",
     },
-    "tolerance: 2%": {"tolerance_fraction": 0.02},
-    "tolerance: 6%": {"tolerance_fraction": 0.06},
+    "Q tolerance: 2%": {"tolerance_fraction": 0.02},
+    "Q tolerance: 6%": {"tolerance_fraction": 0.06},
+    "Q tolerance only (P and V off)": {"p_tol_vvar_fraction": 0.0, "v_tol_fraction": 0.0},
+    "V tolerance off": {"v_tol_fraction": 0.0},
+    "P tolerance off": {"p_tol_vvar_fraction": 0.0},
+    "OEM tolerances halved (Q 2%, P 2%, V 0.5%)": {
+        "tolerance_fraction": 0.02, "p_tol_vvar_fraction": 0.02, "v_tol_fraction": 0.005,
+    },
     "include night-anomaly sites": {"night_anomaly_selection": "include"},
     "exclude derating intervals": {"derating_selection": "exclude"},
     "sites with >= 300 days": {"min_days_observed": 300},
@@ -251,7 +257,7 @@ def sweep_min_intervals(
 
     if mode == "voltwatt":
         verdicts = cf.voltwatt_site_verdicts(site_day, config)
-        count_col, denom_label = "exposed", "voltage-exposed intervals (V > 253 V)"
+        count_col, denom_label = "exposed", "Volt-Watt-exposed intervals (ceiling with tolerances below 100%)"
     else:
         verdicts = cf.voltvar_site_verdicts(site_day, config)
         count_col, denom_label = "assessable", "capability-assessable intervals"

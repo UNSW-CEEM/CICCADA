@@ -38,6 +38,7 @@ __all__ = [
     "voltvar_zone_counts",
     "voltvar_metrics",
     "voltvar_interval_sql",
+    "legacy_voltvar_interval_sql",
     "voltvar_site_day",
     "voltvar_summary",
     "voltvar_measures",
@@ -76,15 +77,17 @@ _A = C.as4777()
 _QIMP = _A["QIMP"]
 CAPABILITY_PROFILES = ("review_corrected", "hossein_m3")
 
-# The five Q_impact categories, in order.
-# the two middle bands were swapped in Milestone 3.
-Q_CATEGORIES = (
-    "Q_adverse",  # wrong direction
-    "Q_inactive",  # no response
-    "Q_significant_shortfall",  # responded, but far short
-    "Q_near_conformant",  # 90-110% of required
-    "Q_major_surplus",  # over-response
-)
+# Interval categories (distance-to-band buckets), in order. Built from the shared
+# categories (as4777_curves.vvar_category) by voltvar_interval_sql.
+Q_CATEGORY_SOURCE = {
+    "Q_adverse": "adverse",  # wrong direction
+    "Q_inactive": "inactive",  # no response
+    "Q_significant_shortfall": "significant_shortfall",  # responded, well short
+    "Q_near_conformant": "near_conformant",  # just short of the band
+    "Q_major_surplus": "over_response",  # beyond the curve + tolerances
+    "Q_deadband_violation": "voltage_deadband_violation",  # no response required, |Q| > tol
+}
+Q_CATEGORIES = tuple(Q_CATEGORY_SOURCE)
 
 # reduced non-conformance = adverse + inactive + significant shortfall.
 REDUCED_NONCONF = ("Q_adverse", "Q_inactive", "Q_significant_shortfall")
@@ -98,7 +101,133 @@ def voltvar_interval_sql(
     config, params, capability_profile: str = "review_corrected"
 ) -> str:
     """
-    Interval-level Volt-VAr scoring, as a SQL relation.
+    Interval-level Volt-VAr scoring under the AGREED RULES, as a SQL relation.
+
+    One timestamp at a time, with the shared rules (bms_sa_review.shared:
+    as4777_curves / vvar_sql, the same SQL Solar Analytics uses):
+      * accepted band = [min(curve, Figure 2.1 capability at P - P tol) - Q tol,
+        curve + Q tol], with the curve read over V +/- V tol (smallest response
+        for the lower edge, largest for the upper edge); no relaxation above 80% P;
+      * zone A (response required) only when the band excludes zero; zones by
+        |P| - P tol (sufficient power = 20% of the rating);
+      * category: pass / adverse / inactive / significant_shortfall /
+        near_conformant / over_response / voltage_deadband_violation.
+    Tolerances: config.tolerance_fraction (Q), config.p_tol_vvar_fraction (P),
+    config.v_tol_fraction (V); zone rule from ciccada_config.
+
+    The output keeps the columns every downstream function reads:
+    ``capability_assessable`` (zones A and B: sufficient power, any voltage),
+    ``Q_min_final`` / ``Q_max_final`` (the band), ``Q_impact``, and the
+    distance-to-band buckets in Q_CATEGORIES (Q_major_surplus = over-response,
+    Q_deadband_violation = outside 0 +/- Q tol where no response is required).
+    ``exposed`` = a response is required (zone A) or the voltage is outside
+    220-240 V at low power (zone C). Also ``zone`` and ``category``.
+
+    The Milestone #3 capability profile (the second entry of
+    CAPABILITY_PROFILES) returns the Milestone #3 reading
+    (legacy_voltvar_interval_sql), for reconciliation only.
+    """
+    if capability_profile not in CAPABILITY_PROFILES:
+        raise ValueError(f"capability_profile must be one of {CAPABILITY_PROFILES}")
+    if capability_profile == CAPABILITY_PROFILES[1]:  # the Milestone #3 profile
+        return legacy_voltvar_interval_sql(config, params, capability_profile)
+
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+    from bms_sa_review.shared.as4777_curves import vvar_category_sql
+    from bms_sa_review.shared.vvar_sql import vvar_sql_columns
+
+    config = config.validate()
+    params = params.validate()
+
+    rating = contract.capacity_column(config.rating_basis)
+    empirical = contract.capacity_column(config.empirical_limit_basis)
+    v = contract.voltage_sql(config.voltage_aggregation, "i")
+    q = contract.q_expr(config, "i")
+
+    cols = vvar_sql_columns(
+        "V", "P_kW", "Q_kvar", "rating_capacity",
+        config.tolerance_fraction, config.p_tol_vvar_fraction,
+        config.v_tol_fraction, CONFORMANCE["ZONE_RULE"],
+    )
+    category = vvar_category_sql("Q_kvar", "q_req", "q_lo", "q_hi")
+    q_impact = q_impact_nearest_edge_sql(
+        "Q_kvar", "Q_min_final", "Q_max_final", "capability_assessable"
+    )
+    dist = "least(abs(Q_kvar - Q_min_final), abs(Q_kvar - Q_max_final))"
+
+    def bucket(name: str, cat: str) -> str:
+        return (
+            f"CASE WHEN capability_assessable = 1 AND category = '{cat}' "
+            f"THEN {dist} ELSE 0 END AS {name}"
+        )
+
+    buckets = ",\n            ".join(
+        bucket(name, cat) for name, cat in Q_CATEGORY_SOURCE.items()
+    )
+
+    return f"""
+    WITH data AS (
+        SELECT i.site_alias,
+               i.ts_aest,
+               i.P_kW,
+               -- Oriented per config.reactive_orientation, never read raw.
+               {q}                          AS Q_kvar,
+               {v}                          AS V,
+               {rating}                     AS rating_capacity,
+               {empirical}                  AS empirical_limit,
+               i.derating_active,
+               s.is_three_phase,
+               s.state
+        FROM se_interval i
+        {contract.cohort_join_sql('i')}
+        WHERE {contract.cohort_where_sql(config)}
+          AND i.P_kW IS NOT NULL
+          AND i.Q_kvar IS NOT NULL
+          AND {v} IS NOT NULL
+    ),
+    banded AS (
+        SELECT *, {cols} FROM data
+    ),
+    categorised AS (
+        SELECT *,
+               {category} AS category,
+               CASE WHEN zone IN ('A', 'B') THEN 1 ELSE 0 END AS capability_assessable,
+               q_req AS Q_voltvar,
+               q_lo  AS Q_min_final,
+               q_hi  AS Q_max_final
+        FROM banded
+    ),
+    q_impact AS (
+        SELECT *, ({q_impact}) AS Q_impact FROM categorised
+    ),
+    classified AS (
+        SELECT
+            site_alias, ts_aest, P_kW, Q_kvar, V, is_three_phase, state,
+            rating_capacity, empirical_limit, derating_active,
+            capability_assessable, zone, category, Q_voltvar,
+            Q_impact, Q_min_final, Q_max_final,
+            {buckets},
+            -- Apparent-limit symptom (Method A seed): a PHYSICAL test on measured
+            -- values, driven by the empirical limit, in the band where Volt-VAr
+            -- acts alone.
+            CASE WHEN V > {params.v_low} AND V <= {params.v_high}
+                  AND Q_kvar < 0
+                  AND sqrt(power(Q_kvar, 2) + power(P_kW, 2)) >= empirical_limit
+                 THEN 1 ELSE 0 END AS curtailment_eligible,
+            CASE WHEN zone IN ('A', 'C') THEN 1 ELSE 0 END AS exposed
+        FROM q_impact
+    )
+    SELECT * FROM classified
+    """
+
+
+def legacy_voltvar_interval_sql(
+    config, params, capability_profile: str = "review_corrected"
+) -> str:
+    """
+    LEGACY (pre-rework) interval-level Volt-VAr scoring, as a SQL relation:
+    curve +/- Q tol at the measured V, old Figure 2.1 clamp, Q_impact buckets.
+    Kept to reproduce the APSRC numbers; voltvar_interval_sql is the default.
 
     Mirrors the CTE chain of ``build_conformance_voltvar.build_sql``:
     ``required_q`` -> ``tol_band`` -> ``clamped`` -> ``q_impact`` -> ``classified``.
@@ -161,6 +290,7 @@ def voltvar_interval_sql(
                 f"Q_impact >= {_QIMP['thr3']} AND Q_impact <= {_QIMP['thr4']}",
             ),
             bucket("Q_major_surplus", f"Q_impact > {_QIMP['thr4']}"),
+            "0.0 AS Q_deadband_violation",  # not a separate class in the legacy band
         ]
     )
 
@@ -1351,10 +1481,16 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
     v_scored = "round(V, 6)"
     from bms_sa_review.shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
 
+    # CONFORMANCE (agreed rules): ceiling = curve at V - V tol, + P tol;
+    # exposed when that ceiling is below 100% (shared zone rule).
     exposed = vw_exposed_sql(v_scored, "rating_capacity", config.tolerance_fraction,
                              config.v_tol_fraction)
     ceiling = vw_ceiling_sql(v_scored, "rating_capacity", config.tolerance_fraction,
                              config.v_tol_fraction)
+    # CURTAILMENT (physical estimate, measured values): every interval above
+    # 253 V (the whole 253-260 V ramp), limit = curve at the MEASURED V + P tol.
+    curt_exposed = f"({v_scored} > {_A['VW']['V1']})"
+    curt_limit = vw_ceiling_sql(v_scored, "rating_capacity", config.tolerance_fraction, 0.0)
 
     return con.execute(
         f"""
@@ -1367,25 +1503,27 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
             WHERE {contract.cohort_where_sql(config)}
               AND i.P_kW IS NOT NULL AND {v} IS NOT NULL
         ),
-        exposed_only AS (
-            -- Filter to the exposed population FIRST, as the original does with
-            -- HAVING avg(voltage) > 253. Below 253 V Volt-Watt imposes no limit,
-            -- so joining the counterfactual there would be wasted work.
-            SELECT * FROM data WHERE {exposed}
+        above_253 AS (
+            -- Everything Volt-Watt can act on (> 253 V). The conformance
+            -- exposure is a subset of this (ceiling below 100%).
+            SELECT * FROM data WHERE {curt_exposed}
         ),
         joined AS (
             SELECT e.*, u.uncurtailed_P,
-                   {ceiling} AS max_P_volt_watt
-            FROM exposed_only e
+                   {ceiling} AS max_P_volt_watt,
+                   {curt_limit} AS max_P_curtailment,
+                   {exposed} AS conf_exposed
+            FROM above_253 e
             LEFT JOIN se_uncurtailedpv u
                    ON e.site_alias = u.site_alias AND e.ts_aest = u.ts_aest
         ),
         scored AS (
             SELECT *,
-                   CASE WHEN uncurtailed_P > max_P_volt_watt OR uncurtailed_P IS NULL
+                   CASE WHEN conf_exposed
+                         AND (uncurtailed_P > max_P_volt_watt OR uncurtailed_P IS NULL)
                         THEN greatest(0, P_kW - max_P_volt_watt)
                         ELSE NULL END AS nonconformance_vwghi,
-                   CASE WHEN uncurtailed_P > max_P_volt_watt AND P_kW < max_P_volt_watt
+                   CASE WHEN uncurtailed_P > max_P_curtailment AND P_kW < max_P_curtailment
                         THEN uncurtailed_P - P_kW
                         ELSE NULL END AS curtailment_vwghi
             FROM joined
@@ -1395,10 +1533,10 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
                any_value(state)                                  AS state,
                CAST(ts_aest AS DATE)                             AS day_aest,
                any_value(rating_capacity)                        AS rating_kva,
-               sum(P_kW)                                         AS P_kW_sum,
-               count(*)                                          AS exposed_count,
-               count(uncurtailed_P)                              AS covered_count,
-               count(*) FILTER (WHERE uncurtailed_P > max_P_volt_watt)
+               sum(P_kW) FILTER (WHERE conf_exposed)             AS P_kW_sum,
+               count(*) FILTER (WHERE conf_exposed)              AS exposed_count,
+               count(uncurtailed_P) FILTER (WHERE conf_exposed)  AS covered_count,
+               count(*) FILTER (WHERE conf_exposed AND uncurtailed_P > max_P_volt_watt)
                                                                  AS supported_by_model_count,
                -- Denominator: response-supported intervals, model-backed or fallback.
                count(nonconformance_vwghi)                       AS total_count,
@@ -1406,6 +1544,8 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
                sum(nonconformance_vwghi / nullif(rating_capacity, 0))
                                                                  AS nonconformance_pu_sum,
                count(*) FILTER (WHERE nonconformance_vwghi > 0)  AS nonconformance_count,
+               -- Curtailment over every interval above 253 V (measured V).
+               count(*)                                          AS curtailment_exposed_count,
                sum(curtailment_vwghi)                            AS curtailment_sum,
                count(*) FILTER (WHERE curtailment_vwghi > 0)     AS curtailment_count,
                '{config.rating_basis}'                           AS rating_basis

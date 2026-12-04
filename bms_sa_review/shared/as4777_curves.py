@@ -142,7 +142,7 @@ def vw_ceiling(v, s_rated, p_tol=None, v_tol=None):
     p_tol, v_tol = default_vw_tols(p_tol, v_tol)
     v = _arr(v)
     s = _arr(s_rated)
-    dv = v_tol * CONFORMANCE["V_NOMINAL"]
+    dv = round(v_tol * CONFORMANCE["V_NOMINAL"], 9)
     vx = v - dv
     v1, v2, p2 = _VW["V1"], _VW["V2"], _VW["P2"]
     with np.errstate(invalid="ignore"):
@@ -170,7 +170,7 @@ def vw_exposed(v, s_rated, p_tol=None, v_tol=None, rule=None):
 def vw_ceiling_sql(v_col, s_col, p_tol=None, v_tol=None):
     """SQL twin of vw_ceiling()."""
     p_tol, v_tol = default_vw_tols(p_tol, v_tol)
-    dv = v_tol * CONFORMANCE["V_NOMINAL"]
+    dv = round(v_tol * CONFORMANCE["V_NOMINAL"], 9)
     vx = f"({v_col} - {dv})" if dv else v_col
     return f"(({vw_max_p_sql(vx, s_col)}) + {p_tol} * {s_col})"
 
@@ -619,7 +619,7 @@ def vvar_band(v, p, s_rated, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """
     s = _arr(s_rated)
     v = _arr(v)
-    dv = float(v_tol) * _VNOM
+    dv = round(float(v_tol) * _VNOM, 9)
     floor = q_floor_mag(p, s, p_tol)
     t = tol * s
     q_min = _lower_edge(vvar_required_q_np(v + dv, s), floor, t)
@@ -768,7 +768,7 @@ def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0, q_min=None, q_max=None):
 
 def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """SQL twin of vvar_band(): returns (q_min_sql, q_max_sql)."""
-    dv = float(v_tol) * _VNOM
+    dv = round(float(v_tol) * _VNOM, 9)
     v_hi = f"({v_col} + {dv})" if dv else v_col
     v_lo = f"({v_col} - {dv})" if dv else v_col
     c_hi = f"({vvar_required_q_sql(v_hi, s_col)})"  # curve at V + dv

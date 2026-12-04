@@ -62,13 +62,21 @@ from stage2_common import (
 
 from shared.vvar_sql import vvar_sql_categories, vvar_sql_columns, zone_count_sql
 
-TARGET = f"conformance_voltvar_zones{TABLE_SUFFIX}"
+TARGET = f"conformance_voltvar_zones{TABLE_SUFFIX}"  # _v2: old rules, FROZEN (do not rerun)
+#: The same counts under the agreed rules (Q, P, V tolerances; band zones).
+#: _v2 and the originals are never written by an all-tolerances run.
+TARGET_ALL_TOLERANCES = "conformance_voltvar_zones_all_tolerances"
+RULES_ALL_TOLERANCES = dict(
+    p_tol_vvar=CONFORMANCE["P_TOL_DEFAULT"] if CONFORMANCE["APPLY_P_TOL_VVAR"] else 0.0,
+    v_tol=CONFORMANCE["V_TOL_DEFAULT"],
+    zone_rule=CONFORMANCE["ZONE_RULE"],
+)
 TOLS = tuple(CONFORMANCE["TOL_OPTIONS"])  # (0.0, 0.04) of the rating basis
 V_LO, V_HI = CONFORMANCE["VALID_V_OPEN"]
 
 # Keys first, partition columns last (positional INSERT).
 KEY_COLUMNS = [("site_id", "bigint"), ("day", "int"), ("day_night", "string")]
-TOL_COLUMNS = [("tol", "double"), ("p_tol_vvar", "double")]
+TOL_COLUMNS = [("tol", "double"), ("p_tol_vvar", "double"), ("v_tol", "double"), ("zone_rule", "string")]
 LABEL_COLUMNS = [
     ("rating_basis", "string"),
     ("voltage_aggregation", "string"),
@@ -141,13 +149,20 @@ def _select_sql(
     flex_selection="exclude",
     tols=TOLS,
     p_tol_vvar=0.0,
+    v_tol=0.0,
+    zone_rule="voltage",
 ):
-    """The SELECT (no INSERT): one row per site x AEST day x day/night x tol."""
-    if p_tol_vvar != 0.0:
-        raise NotImplementedError(
-            "p_tol_vvar != 0 is a phase 7 sensitivity; the zone SQL takes it, "
-            "but the table records a single value per run."
-        )
+    """
+    The SELECT (no INSERT): one row per site x AEST day x day/night x tol.
+    Defaults (p_tol_vvar 0, v_tol 0, zone_rule 'voltage') reproduce _v2;
+    pass **RULES_ALL_TOLERANCES (and target=TARGET_ALL_TOLERANCES) for the agreed rules. One table
+    holds one set of P/V tolerances and zone rule (recorded in its columns).
+    """
+    if zone_rule not in ("band", "voltage"):
+        raise ValueError(f"zone_rule must be 'band' or 'voltage', got {zone_rule!r}")
+    for name, x in (("p_tol_vvar", p_tol_vvar), ("v_tol", v_tol)):
+        if not 0.0 <= float(x) <= 0.2:
+            raise ValueError(f"{name} must be a fraction in [0, 0.2], got {x!r}")
     for t in tols:
         if not 0.0 <= float(t) < 1.0:
             raise ValueError(f"tolerance must be a fraction of the rating, got {t!r}")
@@ -193,7 +208,7 @@ def _select_sql(
             day_aest AS d
         FROM site s CROSS JOIN tols
     ),
-    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', 'tol', p_tol_vvar, v_tol=0.0, zone_rule='voltage')} FROM flagged),
+    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', 'tol', float(p_tol_vvar), v_tol=float(v_tol), zone_rule=zone_rule)} FROM flagged),
     b AS (SELECT *, {vvar_sql_categories('Q', 'S', 'tol')} FROM a)
 
     -- Column order must match create_table_sql() (positional INSERT).
@@ -203,6 +218,8 @@ def _select_sql(
         day_night,
         tol,
         CAST({float(p_tol_vvar)!r} AS double) AS p_tol_vvar,
+        CAST({float(v_tol)!r} AS double) AS v_tol,
+        '{zone_rule}' AS zone_rule,
         {counts},
         '{rating_basis}' AS rating_basis,
         '{voltage_aggregation}' AS voltage_aggregation,

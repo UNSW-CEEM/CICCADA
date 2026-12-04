@@ -51,6 +51,7 @@ __all__ = [
 #: (legacy_conformance_rate stays available: pass metrics=... to compare with it.)
 METRICS = ("milestone3_conformance_rate", "nonconformance_frequency", "required_response_rate")
 SHORT = {
+    "assessable_conformance_rate": "conformance (sufficient power)",
     "milestone3_conformance_rate": "Milestone #3",
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
@@ -94,10 +95,10 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str, key: str = "site_id",
         "same: " + ta.astype(str),
         f"{SHORT[a]} " + ta.astype(str) + f" -> {SHORT[b]} " + tb.astype(str),
     )
-    fails = m[[f"fail_{z}" for z in ZONES]]
+    fails = m[[f"ffail_{z}" for z in ZONES]]  # all failures (frequency set)
     tot = fails.sum(axis=1).replace(0, np.nan)
     for z in ZONES:
-        m[f"failures_in_zone_{ZONE_NAMES[z]}_%"] = (100 * m[f"fail_{z}"] / tot).round(1)
+        m[f"failures_in_zone_{ZONE_NAMES[z]}_%"] = (100 * m[f"ffail_{z}"] / tot).round(1)
     keep = (
         [key, *extra, "change", f"{a}_verdict", f"{b}_verdict",
          "legacy_nonconformance_rate", "nonconformance_frequency",

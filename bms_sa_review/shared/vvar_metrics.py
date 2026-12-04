@@ -81,6 +81,19 @@ def _check_tol(tol, name="tol"):
     return float(tol)
 
 
+def frequency_failure_categories(failure_definition, frequency_failure_definition=None):
+    """
+    Categories the non-conformance frequency counts: the union of the chosen
+    failure definition and CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"]
+    (default strict, so voltage deadband violations count). None = only the
+    chosen failure definition.
+    """
+    cats = list(failure_categories(failure_definition))
+    if frequency_failure_definition:
+        cats += [c for c in failure_categories(frequency_failure_definition) if c not in cats]
+    return tuple(cats)
+
+
 #: Tolerance columns carried by scored frames and counts (v_tol may be absent
 #: in older caches and Stage 2 results).
 TOL_COLUMNS = ("tol", "p_tol_vvar", "v_tol", "zone_rule")
@@ -430,6 +443,11 @@ def _div(a, b):
 
 #: Column names per metric (explicit, so tables and plots never guess).
 METRIC_COLUMNS = {
+    "assessable_conformance_rate": {
+        "share": "assessable_nonconformance_rate",
+        "assessable": "assessable_conformance_rate_assessable",
+        "verdict": "assessable_conformance_rate_verdict",
+    },
     "nonconformance_frequency": {
         "share": "nonconformance_frequency",
         "assessable": "nonconformance_frequency_assessable",
@@ -482,9 +500,11 @@ def conformance_metrics(
     frequency_min_valid_intervals=CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"],
     legacy_min_intervals=CONFORMANCE["LEGACY_MIN_INTERVALS"],
     milestone3_threshold=CONFORMANCE["MILESTONE3_THRESHOLD"],
+    assessable_threshold=CONFORMANCE["ASSESSABLE_THRESHOLD"],
+    frequency_failure_definition=CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"],
 ):
     """
-    Add all three metrics, and one site tag per metric, to a zone_counts()
+    Add all the metrics, and one site tag per metric, to a zone_counts()
     table or to sum_counts() of one (e.g. whole-period site results).
 
     Tags: 'conformant' if the non-conforming share <= that metric's threshold,
@@ -492,19 +512,23 @@ def conformance_metrics(
     Column names per metric: METRIC_COLUMNS / metric_columns().
     """
     fails = failure_categories(failure_definition)
+    ffails = frequency_failure_categories(failure_definition, frequency_failure_definition)
     out = counts.copy()
     for z in ZONES:
         out[f"fail_{z}"] = out[[f"n_{z}_{c}" for c in fails]].sum(axis=1)
         out[f"pass_{z}"] = out[f"n_{z}"] - out[f"fail_{z}"]
+        # failures as counted by the non-conformance frequency
+        out[f"ffail_{z}"] = out[[f"n_{z}_{c}" for c in ffails]].sum(axis=1)
     n_valid = out["n_valid"]
 
     # 1. Non-conformance frequency, voltage exposure and decomposition
-    total_fail = sum(out[f"fail_{z}"] for z in ZONES)
+    #    (failure set: frequency_failure_categories, default strict)
+    total_fail = sum(out[f"ffail_{z}"] for z in ZONES)
     out["nonconformance_frequency"] = _div(total_fail, n_valid)
     out["voltage_exposure"] = _div(out["n_A"], n_valid)
-    out["zone_A_pass_rate"] = _div(out["pass_A"], out["n_A"])
+    out["zone_A_pass_rate"] = _div(out["n_A"] - out["ffail_A"], out["n_A"])
     for z in ZONES:
-        out[f"frequency_term_{z}"] = _div(out[f"fail_{z}"], n_valid)
+        out[f"frequency_term_{z}"] = _div(out[f"ffail_{z}"], n_valid)
     ok = (n_valid > 0) & (n_valid >= frequency_min_valid_intervals)
     out["nonconformance_frequency_assessable"] = ok
     out["nonconformance_frequency_verdict"] = _verdict(
@@ -522,6 +546,19 @@ def conformance_metrics(
     out["required_response_rate"] = 1.0 - out["required_response_nonconformance_rate"]
     out["required_response_rate_verdict"] = _verdict(
         out["required_response_nonconformance_rate"], ok, required_response_threshold
+    )
+
+    # 2b. Assessable conformance rate (the site classification): sufficient
+    #     power (zones A and B, any voltage), failures of the failure definition.
+    denom = out["n_A"] + out["n_B"]
+    ok = (denom > 0) & (denom >= legacy_min_intervals)
+    out["assessable_conformance_rate_assessable"] = ok
+    out["assessable_nonconformance_rate"] = np.where(
+        ok, _div(out["fail_A"] + out["fail_B"], denom), np.nan
+    )
+    out["assessable_conformance_rate"] = 1.0 - out["assessable_nonconformance_rate"]
+    out["assessable_conformance_rate_verdict"] = _verdict(
+        out["assessable_nonconformance_rate"], ok, assessable_threshold
     )
 
     # 3. Legacy conformance rate (back-comparison)
@@ -554,10 +591,14 @@ def conformance_metrics(
         out["coverage"] = _div(n_valid, out["n_expected"])
 
     out["failure_definition"] = failure_definition
+    out["frequency_failure_definition"] = "+".join(
+        sorted({failure_definition, frequency_failure_definition or failure_definition})
+    )
     out["min_zone_a_intervals"] = min_zone_a_intervals
     out["min_zone_a_days"] = min_zone_a_days
     out["frequency_threshold"] = frequency_threshold
     out["required_response_threshold"] = required_response_threshold
     out["legacy_threshold"] = legacy_threshold
     out["milestone3_threshold"] = milestone3_threshold
+    out["assessable_threshold"] = assessable_threshold
     return out

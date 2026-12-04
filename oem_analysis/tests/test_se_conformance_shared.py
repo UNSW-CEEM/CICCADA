@@ -98,13 +98,32 @@ def test_zone_counts_match_shared_python(tol):
     pd.testing.assert_frame_equal(sql[cols].astype("int64"), py[cols].astype("int64"))
 
 
-def test_legacy_columns_equal_the_legacy_path():
+def test_site_day_path_equals_the_shared_zone_counts():
+    """voltvar_site_day (verdicts, breakdowns, joint, funnel) uses the agreed
+    rules: its assessable intervals are zones A + B, and its reduced failures
+    are adverse + inactive + significant shortfall in those zones."""
     con, _, _ = _fake_con()
-    zc = SC.voltvar_zone_counts(con, CFG).set_index("site_alias").sort_index()
+    zc = SC.voltvar_zone_counts(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
     sd = SC.voltvar_site_day(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
     fails = sd[["Q_adverse_count", "Q_inactive_count", "Q_significant_shortfall_count"]].sum(axis=1)
-    assert (zc.n_legacy_total == sd.total_count).all()
-    assert (zc.n_legacy_fail == fails).all()
+    want = sum(zc[f"n_{z}_{c}"] for z in "AB" for c in ("adverse", "inactive", "significant_shortfall"))
+    assert (zc.n_A + zc.n_B == sd.total_count).all()
+    assert (want == fails).all()
+    dead = sum(zc[f"n_{z}_voltage_deadband_violation"] for z in "AB")
+    assert (dead == sd.Q_deadband_violation_count).all()
+
+
+def test_legacy_path_is_still_available():
+    con, _, _ = _fake_con()
+    zc = SC.voltvar_zone_counts(con, CFG).groupby("site_alias").sum(numeric_only=True).sort_index()
+    sql = SC.legacy_voltvar_interval_sql(CFG, se_params.PARAMS)
+    leg = con.execute(
+        f"WITH s AS ({sql}) SELECT site_alias, sum(capability_assessable) AS n, "
+        "sum(CASE WHEN Q_adverse > 0 OR Q_inactive > 0 OR Q_significant_shortfall > 0 "
+        "THEN 1 ELSE 0 END) AS f FROM s GROUP BY 1 ORDER BY 1"
+    ).df().set_index("site_alias")
+    assert (zc.n_legacy_total == leg.n).all()
+    assert (zc.n_legacy_fail == leg.f).all()
 
 
 def test_metrics_report_coverage_and_tags():
