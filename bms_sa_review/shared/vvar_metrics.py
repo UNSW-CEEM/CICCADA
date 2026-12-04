@@ -18,7 +18,7 @@ Three selectable outputs:
     reported next to voltage exposure = zone A intervals / all valid timestamps.
     Decomposition (all over n_valid):
        frequency = exposure * (1 - zone A pass rate) + fail_B + fail_C + fail_D
-2. Remote conformance rate ("which inverters respond when needed")
+2. Required response rate ("which inverters respond when needed")
     denominator = zone A intervals + zone C intervals that fail.
     Voltage deadband (B, D) excluded.
     "not assessable" below the minimum
@@ -26,6 +26,10 @@ Three selectable outputs:
 3. Legacy conformance rate (back-comparison): P >= 20% at any voltage, failures =
    adverse + inactive + significant shortfall from the existing Stage 2
    nearest-edge Q_impact buckets (deadband deviations score as passes there).
+4. Milestone #3 conformance rate (back-comparison with the published Milestone #3
+   results): the original Volt-VAr build, reproduced interval by interval
+   (milestone3_category). All valid intervals, day and night; failures =
+   adverse + inactive + significant shortfall (as published in Milestone #3).
 
 Workflow, identical in every pipeline:
     scored = score_intervals(df, tol=0.04)        # one row per interval
@@ -50,6 +54,7 @@ import pandas as pd
 from shared.as4777_curves import (
     VVAR_CATEGORIES,
     ZONES,
+    q_cap_absorbing,
     q_conformance_floor_absorbing,
     q_impact_nearest_edge,
     vvar_category,
@@ -138,6 +143,84 @@ LEGACY_FAILURES = ("adverse", "inactive", "significant_shortfall")
 
 
 # ---------------------------------------------------------------------------
+# Milestone #3 definition (the original Volt-VAr build), for back-comparison
+# ---------------------------------------------------------------------------
+def milestone3_band(v, p, s_rated, tol=CONFORMANCE["TOL_DEFAULT"]):
+    """
+    Accepted Q band of the original Milestone #3 build (kvar, generator convention).
+
+    Same clamp as the legacy band, except the Figure 2.1 minimum: above 80% P
+    it is the apparent-power circle sqrt(S^2 - P^2) at measured P
+    (q_cap_absorbing), not the full curve with P reduced. Below 20% P the
+    minimum is zero (the wide band agreed for low power).
+    """
+    v = np.asarray(v, dtype=float)
+    p = np.asarray(p, dtype=float)
+    s = np.asarray(s_rated, dtype=float)
+    t = tol * s
+    curve = vvar_required_q_np(v, s)
+    cap = np.vectorize(q_cap_absorbing, otypes=[float])(p, s)
+    vmax, vmin = curve + t, curve - t
+    q_max = np.where(vmax < 0, np.maximum(vmax, cap + t), vmax)
+    q_min = np.where(vmin > 0, np.minimum(vmin, -cap - t), vmin)
+    return q_min, q_max
+
+
+def q_impact_larger_edge(q, q_min, q_max, eps=1e-9):
+    """
+    Q_impact of the original build: |Q| divided by the LARGER band edge
+    (the smaller of the two ratios), signed by the agreement in direction
+    between Q and that edge; sign +1 when the band is symmetric about zero
+    (voltage deadband).
+    """
+    q = np.asarray(q, dtype=float)
+    q_min = np.asarray(q_min, dtype=float)
+    q_max = np.asarray(q_max, dtype=float)
+    r1 = np.abs(q) / (np.abs(q_max) + eps)
+    r2 = np.abs(q) / (np.abs(q_min) + eps)
+    use_max = r1 <= r2
+    ratio = np.where(use_max, r1, r2)
+    sign = np.where(use_max, np.sign(q_max) * np.sign(q), np.sign(q_min) * np.sign(q))
+    sign = np.where(q_max + q_min == 0, 1.0, sign)
+    return ratio * sign
+
+
+def milestone3_category(q, v, p, s_rated, tol=CONFORMANCE["TOL_DEFAULT"]):
+    """
+    Category per interval under the original Milestone #3 build.
+
+    Returns an object array: None inside the band, else one of
+    'adverse' (Q_impact < -0.1), 'inactive' (-0.1 to 0.1),
+    'significant_shortfall' (0.1 to 0.9), 'near_conformant' (0.9 to 1.1) or
+    'surplus' (> 1.1).
+    Every valid interval counts (any P, any voltage, day and night).
+    Failures = MILESTONE3_FAILURES (as published in Milestone #3).
+    """
+    q = np.asarray(q, dtype=float)
+    q_min, q_max = milestone3_band(v, p, s_rated, tol)
+    with np.errstate(invalid="ignore"):
+        outside = (q < q_min) | (q > q_max)
+    r = q_impact_larger_edge(q, q_min, q_max)
+    cat = np.select(
+        [
+            ~outside,
+            r < _QIMP["thr1"],
+            r <= _QIMP["thr2"],
+            r < _QIMP["thr3"],
+            r <= _QIMP["thr4"],
+        ],
+        [None, "adverse", "inactive", "significant_shortfall", "near_conformant"],
+        "surplus",
+    ).astype(object)
+    return cat
+
+
+#: Milestone #3 failures as published: adverse + inactive + significant shortfall
+#: (Q_impact < 0.9). The bucket names were corrected before the Milestone #3 results.
+MILESTONE3_FAILURES = ("adverse", "inactive", "significant_shortfall")
+
+
+# ---------------------------------------------------------------------------
 # 1. Score every interval
 # ---------------------------------------------------------------------------
 def score_intervals(
@@ -152,6 +235,7 @@ def score_intervals(
     apply_p_tol_vvar=CONFORMANCE["APPLY_P_TOL_VVAR"],
     key=None,
     with_legacy=True,
+    with_milestone3=True,
 ):
     """
     Add validity flags, zone, category (and the legacy-metric bucket) to a one-row-per-interval DataFrame.
@@ -209,6 +293,12 @@ def score_intervals(
             cur_cat[valid] = c
         out["legacy_assessable"] = cur_ass
         out["legacy_category"] = cur_cat
+
+    if with_milestone3:
+        m3 = np.full(len(out), None, dtype=object)
+        if valid.any():
+            m3[valid] = milestone3_category(Q[valid], V[valid], P[valid], S[valid], tol)
+        out["milestone3_category"] = m3
 
     out["tol"] = tol
     out["p_tol_vvar"] = p_tol_vvar
@@ -285,6 +375,14 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
             .reindex(out.index, fill_value=0)
         )
 
+    if "milestone3_category" in scored.columns:
+        out["n_milestone3_fail"] = (
+            valid.loc[valid["milestone3_category"].isin(MILESTONE3_FAILURES)]
+            .groupby(by, dropna=False)
+            .size()
+            .reindex(out.index, fill_value=0)
+        )
+
     out["tol"] = scored["tol"].iloc[0] if len(scored) else np.nan
     out["p_tol_vvar"] = scored["p_tol_vvar"].iloc[0] if len(scored) else np.nan
     return out.reset_index()
@@ -320,15 +418,20 @@ METRIC_COLUMNS = {
         "assessable": "nonconformance_frequency_assessable",
         "verdict": "nonconformance_frequency_verdict",
     },
-    "remote_conformance_rate": {
-        "share": "remote_nonconformance_rate",
-        "assessable": "remote_conformance_rate_assessable",
-        "verdict": "remote_conformance_rate_verdict",
+    "required_response_rate": {
+        "share": "required_response_nonconformance_rate",
+        "assessable": "required_response_rate_assessable",
+        "verdict": "required_response_rate_verdict",
     },
     "legacy_conformance_rate": {
         "share": "legacy_nonconformance_rate",
         "assessable": "legacy_conformance_rate_assessable",
         "verdict": "legacy_conformance_rate_verdict",
+    },
+    "milestone3_conformance_rate": {
+        "share": "milestone3_nonconformance_rate",
+        "assessable": "milestone3_conformance_rate_assessable",
+        "verdict": "milestone3_conformance_rate_verdict",
     },
 }
 
@@ -357,10 +460,11 @@ def conformance_metrics(
     min_zone_a_intervals=CONFORMANCE["MIN_ZONE_A_INTERVALS"],
     min_zone_a_days=CONFORMANCE["MIN_ZONE_A_DAYS"],
     frequency_threshold=CONFORMANCE["FREQUENCY_THRESHOLD"],
-    remote_threshold=CONFORMANCE["REMOTE_THRESHOLD"],
+    required_response_threshold=CONFORMANCE["REQUIRED_RESPONSE_THRESHOLD"],
     legacy_threshold=CONFORMANCE["LEGACY_THRESHOLD"],
     frequency_min_valid_intervals=CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"],
     legacy_min_intervals=CONFORMANCE["LEGACY_MIN_INTERVALS"],
+    milestone3_threshold=CONFORMANCE["MILESTONE3_THRESHOLD"],
 ):
     """
     Add all three metrics, and one site tag per metric, to a zone_counts()
@@ -390,17 +494,17 @@ def conformance_metrics(
         out["nonconformance_frequency"], ok, frequency_threshold
     )
 
-    # 2. Remote conformance rate (option 3)
+    # 2. Required response rate (option 3)
     denom = out["n_A"] + out["fail_C"]
-    out["remote_denominator"] = denom
+    out["required_response_denominator"] = denom
     ok = (out["n_A"] >= min_zone_a_intervals) & (out["n_days_A"] >= min_zone_a_days)
     ok = ok & (denom > 0)
-    out["remote_conformance_rate_assessable"] = ok
+    out["required_response_rate_assessable"] = ok
     rate = _div(out["fail_A"] + out["fail_C"], denom)
-    out["remote_nonconformance_rate"] = np.where(ok, rate, np.nan)
-    out["remote_conformance_rate"] = 1.0 - out["remote_nonconformance_rate"]
-    out["remote_conformance_rate_verdict"] = _verdict(
-        out["remote_nonconformance_rate"], ok, remote_threshold
+    out["required_response_nonconformance_rate"] = np.where(ok, rate, np.nan)
+    out["required_response_rate"] = 1.0 - out["required_response_nonconformance_rate"]
+    out["required_response_rate_verdict"] = _verdict(
+        out["required_response_nonconformance_rate"], ok, required_response_threshold
     )
 
     # 3. Legacy conformance rate (back-comparison)
@@ -417,6 +521,17 @@ def conformance_metrics(
             out["legacy_nonconformance_rate"], ok, legacy_threshold
         )
 
+    # 4. Milestone #3 conformance rate (back-comparison with the published results):
+    #    all valid intervals, original failure set.
+    if "n_milestone3_fail" in out.columns:
+        ok = n_valid > 0
+        out["milestone3_conformance_rate_assessable"] = ok
+        out["milestone3_nonconformance_rate"] = _div(out["n_milestone3_fail"], n_valid)
+        out["milestone3_conformance_rate"] = 1.0 - out["milestone3_nonconformance_rate"]
+        out["milestone3_conformance_rate_verdict"] = _verdict(
+            out["milestone3_nonconformance_rate"], ok, milestone3_threshold
+        )
+
     # Coverage, if the caller added n_expected (see expected_intervals()).
     if "n_expected" in out.columns:
         out["coverage"] = _div(n_valid, out["n_expected"])
@@ -425,6 +540,7 @@ def conformance_metrics(
     out["min_zone_a_intervals"] = min_zone_a_intervals
     out["min_zone_a_days"] = min_zone_a_days
     out["frequency_threshold"] = frequency_threshold
-    out["remote_threshold"] = remote_threshold
+    out["required_response_threshold"] = required_response_threshold
     out["legacy_threshold"] = legacy_threshold
+    out["milestone3_threshold"] = milestone3_threshold
     return out
