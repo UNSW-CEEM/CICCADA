@@ -482,7 +482,7 @@ def build_site_reconnection_summary(
     los_threshold,
     ov1_threshold,
 ):
-    """Return one site's observed reconnection times in minutes and unresolved count.
+    """Return one site's observed reconnection times in seconds and unresolved count.
 
     Supply ``site_day_edges`` returned by Phase A and the calculated LOS/OV1
     thresholds used for plotting. The existing edge flags are used directly.
@@ -504,7 +504,7 @@ def build_site_reconnection_summary(
     ):
         raise ValueError("Finite calculated LOS and OV1 thresholds are required.")
 
-    reconnection_times_minutes = []
+    reconnection_times_seconds = []
     unresolved_event_count = 0
 
     for day_info in site_day_edges:
@@ -558,8 +558,8 @@ def build_site_reconnection_summary(
                 if clearance_timestamp is None:
                     unresolved_event_count += 1
                 else:
-                    reconnection_times_minutes.append(
-                        (row["local_tstamp"] - clearance_timestamp).total_seconds() / 60
+                    reconnection_times_seconds.append(
+                        (row["local_tstamp"] - clearance_timestamp).total_seconds()
                     )
                 pending_event = False
                 clearance_timestamp = None
@@ -570,12 +570,12 @@ def build_site_reconnection_summary(
     return pl.DataFrame(
         {
             "site_id": [site_id],
-            "reconnection_times_minutes": [reconnection_times_minutes],
+            "reconnection_times_seconds": [reconnection_times_seconds],
             "unresolved_event_count": [unresolved_event_count],
         },
         schema={
             "site_id": pl.Int64,
-            "reconnection_times_minutes": pl.List(pl.Float64),
+            "reconnection_times_seconds": pl.List(pl.Float64),
             "unresolved_event_count": pl.Int64,
         },
     )
