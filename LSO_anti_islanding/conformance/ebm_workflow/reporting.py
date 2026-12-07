@@ -14,6 +14,7 @@ SITE_CONFORMANCE_FINAL_TABLE_NAME = "site_conformance_final_table.csv"
 SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME = "site_conformance_time_distribution.csv"
 SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME = "site_conformance_tod_distribution.csv"
 SITE_LEVEL_VARIOUS_VOLTAGES_NAME = "site_level_various_voltages.csv"
+SITE_RECONNECTION_SUMMARY_NAME = "reconnection_summary_times.csv"
 CONFORMANCE_EXCLUSIONS_NAME = "conformance_exclusions.csv"
 
 SITE_CONFORMANCE_SCHEMA = {
@@ -94,6 +95,12 @@ SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA = {
     "within_tolerance_negative_power_timestamp_count": pl.Int64,
     "positive_site_power_timestamp_count": pl.Int64,
     "zero_site_power_timestamp_count": pl.Int64,
+}
+
+SITE_RECONNECTION_SUMMARY_SCHEMA = {
+    "site_id": pl.Int64,
+    "reconnection_times_seconds": pl.List(pl.Float64),
+    "unresolved_event_count": pl.Int64,
 }
 
 CONFORMANCE_EXCLUSIONS_SCHEMA = {
@@ -573,11 +580,7 @@ def build_site_reconnection_summary(
             "reconnection_times_seconds": [reconnection_times_seconds],
             "unresolved_event_count": [unresolved_event_count],
         },
-        schema={
-            "site_id": pl.Int64,
-            "reconnection_times_seconds": pl.List(pl.Float64),
-            "unresolved_event_count": pl.Int64,
-        },
+        schema=SITE_RECONNECTION_SUMMARY_SCHEMA,
     )
 
 
