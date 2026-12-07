@@ -404,15 +404,34 @@ def run_phase_a_for_site(
     attribution_method="grey_band",
     min_cluster_samples=3,
     cluster_threshold_method="median",
+    retain_edge_details=False,
 ):
-    """Run Phase A for one site and produce thresholds plus voltage summaries."""
+    """Run Phase A for one site and produce thresholds plus voltage summaries.
+
+    When requested, also return ``site_day_edges`` with the existing timestamp,
+    voltage and edge-flag columns for each non-empty prepared day.
+    """
     records_all = []
+    site_day_edges = []
     for prepared_day in prepared_site_days:
         edge_result = detect_edges(
             prepared_day["signal_frame"],
             PRated,
             max_disconnect_edge_gap_seconds=max_disconnect_edge_gap_seconds,
         )
+        if retain_edge_details and not edge_result["frame"].is_empty():
+            site_day_edges.append(
+                {
+                    "analysis_date": prepared_day["analysis_date"],
+                    "frame": edge_result["frame"].select(
+                        "local_tstamp",
+                        "v10m_avg",
+                        "vinst_max",
+                        "disconnect_edge",
+                        "reconnect_edge",
+                    ),
+                }
+            )
         day_records = classify_disconnects_as_los_or_ov1(
             edge_result,
             PRated,
@@ -439,7 +458,7 @@ def run_phase_a_for_site(
         strict=False,
     )
 
-    return {
+    result = {
         "site_thresholds": site_level_various_voltages.select(
             [
                 "site_id",
@@ -454,3 +473,6 @@ def run_phase_a_for_site(
         "site_level_various_voltages": site_level_various_voltages,
         "records": site_records,
     }
+    if retain_edge_details:
+        result["site_day_edges"] = site_day_edges
+    return result

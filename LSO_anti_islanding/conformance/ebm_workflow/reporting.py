@@ -4,7 +4,6 @@ from math import isfinite
 from pathlib import Path
 
 import polars as pl
-from core.phase_a import detect_edges
 from ebm_workflow.plotting import (
     plot_site_threshold_distribution,
     plot_site_threshold_distribution_extremes,
@@ -478,16 +477,15 @@ def build_site_conformance_tod_distribution(timestamp_detail):
 
 def build_site_reconnection_summary(
     site_id,
-    prepared_site_days,
-    rated_capacity,
+    site_day_edges,
     *,
     los_threshold,
     ov1_threshold,
 ):
     """Return one site's observed reconnection times in minutes and unresolved count.
 
-    Supply the same prepared site-days used by Phase A and the calculated LOS/OV1
-    thresholds used for plotting. Power-edge detection is delegated to Phase A.
+    Supply ``site_day_edges`` returned by Phase A and the calculated LOS/OV1
+    thresholds used for plotting. The existing edge flags are used directly.
     A disconnection is eligible when either voltage is at or above its threshold
     in the current or immediately previous reading.
 
@@ -501,8 +499,6 @@ def build_site_reconnection_summary(
     Each day is processed separately; events are never paired across days.
     Inputs are not modified, and no files are read or written.
     """
-    if rated_capacity is None or not isfinite(rated_capacity) or rated_capacity <= 0:
-        raise ValueError("A positive, finite rated capacity is required.")
     if any(
         value is None or not isfinite(value) for value in (los_threshold, ov1_threshold)
     ):
@@ -511,40 +507,36 @@ def build_site_reconnection_summary(
     reconnection_times_minutes = []
     unresolved_event_count = 0
 
-    for day_info in prepared_site_days:
-        signal_frame = day_info["signal_frame"]
-        if signal_frame.is_empty():
+    for day_info in site_day_edges:
+        edge_frame = day_info["frame"]
+        if edge_frame.is_empty():
             continue
 
-        observations = (
-            detect_edges(signal_frame, rated_capacity)["frame"]
-            .with_columns(
-                (
-                    (pl.col("v10m_avg") >= los_threshold)
-                    | (pl.col("vinst_max") >= ov1_threshold)
-                )
-                .fill_null(False)
-                .alias("_voltage_responsible"),
-                (
-                    (pl.col("v10m_avg") < los_threshold)
-                    & (pl.col("vinst_max") < ov1_threshold)
-                )
-                .fill_null(False)
-                .alias("_voltage_clear"),
+        observations = edge_frame.with_columns(
+            (
+                (pl.col("v10m_avg") >= los_threshold)
+                | (pl.col("vinst_max") >= ov1_threshold)
             )
-            .select(
-                "local_tstamp",
-                "disconnect_edge",
-                "reconnect_edge",
-                "_voltage_clear",
-                (
-                    pl.col("disconnect_edge")
-                    & (
-                        pl.col("_voltage_responsible")
-                        | pl.col("_voltage_responsible").shift(1).fill_null(False)
-                    )
-                ).alias("_eligible_disconnection"),
+            .fill_null(False)
+            .alias("_voltage_responsible"),
+            (
+                (pl.col("v10m_avg") < los_threshold)
+                & (pl.col("vinst_max") < ov1_threshold)
             )
+            .fill_null(False)
+            .alias("_voltage_clear"),
+        ).select(
+            "local_tstamp",
+            "disconnect_edge",
+            "reconnect_edge",
+            "_voltage_clear",
+            (
+                pl.col("disconnect_edge")
+                & (
+                    pl.col("_voltage_responsible")
+                    | pl.col("_voltage_responsible").shift(1).fill_null(False)
+                )
+            ).alias("_eligible_disconnection"),
         )
 
         pending_event = False
