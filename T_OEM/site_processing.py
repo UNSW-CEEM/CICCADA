@@ -71,6 +71,7 @@ def _process_site_conformance(
     create_plots: bool,
     apply_site_valid_filter: bool,
     include_csip_filtered_summary: bool,
+    shade_csip_excluded_timestamps: bool,
     use_voltage_tolerance: bool,
     vw_require_measured_above_threshold: bool,
     volt_var_method: str,
@@ -171,6 +172,10 @@ def _process_site_conformance(
             site_summary,
             site_metadata,
             output_directory=output_directory,
+            csip_filtered_volt_watt_performance=(
+                csip_filtered_summary if csip_export_limit_usable else None
+            ),
+            shade_csip_excluded_timestamps=shade_csip_excluded_timestamps,
         )
 
     return site_summary, csip_filtered_summary, plot_count
@@ -185,6 +190,7 @@ def run_site_conformance_batch(
     create_plots: bool = True,
     apply_site_valid_filter: bool = False,
     include_csip_filtered_summary: bool = False,
+    shade_csip_excluded_timestamps: bool = False,
     use_voltage_tolerance: bool = False,
     vw_require_measured_above_threshold: bool = True,
     volt_var_method: str = "standard",
@@ -199,7 +205,9 @@ def run_site_conformance_batch(
     Set ``apply_site_valid_filter`` true to apply the
     inverter-battery-balance and solar-consistency mask before conformance assessment.
     Set ``include_csip_filtered_summary`` true to return separate CSIP-filtered
-    Volt-Watt summaries.
+    Volt-Watt summaries and, when plotting, save additional filtered plots for
+    DC sites with usable CSIP limits. Set ``shade_csip_excluded_timestamps`` true
+    to highlight excluded timestamps on those filtered plots.
     Set ``use_voltage_tolerance`` true to use the voltage-tolerance workflow.
     ``vw_require_measured_above_threshold`` applies only to that workflow.
     """
@@ -231,6 +239,7 @@ def run_site_conformance_batch(
                 create_plots,
                 apply_site_valid_filter,
                 include_csip_filtered_summary,
+                shade_csip_excluded_timestamps,
                 use_voltage_tolerance,
                 vw_require_measured_above_threshold,
                 volt_var_method,

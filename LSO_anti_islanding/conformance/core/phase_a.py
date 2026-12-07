@@ -62,7 +62,7 @@ def detect_edges(
             (
                 pl.col("is_disc").shift(1)
                 & (~pl.col("is_disc"))
-                & (pl.col("site_power_rise") >= p_step_strict)
+                & (pl.col("site_power_rise") >= 0.05 * PRated)
             )
             .fill_null(False)
             .alias("reconnect_edge"),
