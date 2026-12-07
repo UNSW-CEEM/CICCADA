@@ -37,6 +37,9 @@ def aggregate_sites(site_year, numerator, denominator, threshold=0.10, min_inter
 
 
 def prepare_vw_conformance(vw_site_year, config, min_intervals=None):
+    """COMPARISON ONLY: Volt-Watt maximum-output rate (P above the ceiling /
+    exposed intervals, no sun test). Headlines: prepare_vw_required_response,
+    prepare_vw_frequency."""
     return aggregate_sites(
         vw_site_year,
         "nonconf_count",
@@ -47,6 +50,9 @@ def prepare_vw_conformance(vw_site_year, config, min_intervals=None):
 
 
 def prepare_vw_response(vw_response_site_year, config, min_intervals=None):
+    """Superseded by prepare_vw_required_response (same numerator and
+    denominator, but the 10% rule is applied as <= and the minimum is on
+    intervals with the estimate above the ceiling). Kept for old notebooks."""
     return aggregate_sites(
         vw_response_site_year,
         "nonconf_count",
@@ -54,6 +60,86 @@ def prepare_vw_response(vw_response_site_year, config, min_intervals=None):
         config.site_nonconf_threshold,
         config.min_site_intervals if min_intervals is None else min_intervals,
     )
+
+
+def _vw_site_sums(vwg_site_year):
+    cols = vwg_site_year.select_dtypes(include="number").columns.difference(["site_id", "year"])
+    return vwg_site_year.groupby("site_id", as_index=False)[list(cols)].sum(min_count=1)
+
+
+def _tag(d, threshold):
+    """Headline site tags: conformant if the failure share <= threshold."""
+    d["nonconf_frac"] = d["nonconf_count"] / d["denominator_count"]
+    d["conformant"] = d["nonconf_frac"] <= threshold
+    d["nonconformant"] = ~d["conformant"]
+    d["any_nonconformance"] = d["nonconf_count"] > 0
+    return d
+
+
+def prepare_vw_required_response(vwg_site_year, config, min_intervals=None):
+    """
+    Volt-Watt REQUIRED RESPONSE RATE (headline 1), one row per assessable site.
+
+        failures    = intervals with P above the ceiling
+        denominator = intervals where the estimate (GHI counterfactual) is above
+                      the ceiling, plus failures with the estimate below or
+                      missing  (= the table's assessable_count)
+        failures split: fail_confirmed (estimate also above the ceiling) and
+                        fail_measured_only (estimate below or missing)
+        assessable  = at least VW_MIN_RESPONSE_REQUIRED_INTERVALS intervals
+                      with the estimate above the ceiling (Volt-Watt "zone A").
+
+    Tables built before 5 Dec 2026 lack response_required_count: the minimum
+    then falls back to the denominator and the split is NaN
+    (``min_on`` says which was used).
+    """
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    minimum = CONFORMANCE["VW_MIN_RESPONSE_REQUIRED_INTERVALS"] if min_intervals is None else min_intervals
+    d = _vw_site_sums(vwg_site_year)
+    d["nonconf_count"] = d["nonconf_count"].fillna(0)
+    d["denominator_count"] = d["response_supported_count"].fillna(0)
+    has_split = "response_required_count" in d and d["response_required_count"].notna().any()
+    min_col = "response_required_count" if has_split else "denominator_count"
+    d["min_on"] = min_col
+    d["fail_confirmed_count"] = d["nonconf_confirmed_count"] if has_split else np.nan
+    d["fail_measured_only_count"] = (
+        d["nonconf_count"] - d["nonconf_confirmed_count"] if has_split else np.nan
+    )
+    d = d[d[min_col].fillna(0) >= minimum].copy()
+    return _tag(d, CONFORMANCE["REQUIRED_RESPONSE_THRESHOLD"])
+
+
+def prepare_vw_frequency(vwg_site_year, config, min_intervals=None):
+    """
+    Volt-Watt NON-CONFORMANCE FREQUENCY (headline 2), one row per assessable
+    site: intervals with P above the ceiling / every valid interval (any
+    voltage; day and night unless config.day_night filters). No estimate is
+    used. Not assessable below FREQUENCY_MIN_VALID_INTERVALS.
+    """
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    minimum = CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"] if min_intervals is None else min_intervals
+    d = _vw_site_sums(vwg_site_year)
+    d["nonconf_count"] = d["nonconf_count"].fillna(0)
+    d["denominator_count"] = d["all_intervals_count"].fillna(0)
+    d = d[d["denominator_count"] >= minimum].copy()
+    return _tag(d, CONFORMANCE["FREQUENCY_THRESHOLD"])
+
+
+def vw_failure_split(vw_rr_sites):
+    """Fleet split of Volt-Watt required-response failures."""
+    d = vw_rr_sites
+    fails = d["nonconf_count"].sum()
+    out = {
+        "denominator_intervals": int(d["denominator_count"].sum()),
+        "response_required_intervals": d["response_required_count"].sum(min_count=1),
+        "failures": int(fails),
+        "fail_confirmed": d["fail_confirmed_count"].sum(min_count=1),
+        "fail_measured_only": d["fail_measured_only_count"].sum(min_count=1),
+    }
+    out["pct_confirmed_of_failures"] = 100 * out["fail_confirmed"] / fails if fails else np.nan
+    return pd.DataFrame([out])
 
 
 def prepare_vvar_conformance(vvar_site_year, config, min_intervals=None):

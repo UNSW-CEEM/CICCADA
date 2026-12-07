@@ -188,6 +188,20 @@ CONFORMANCE = {
     "FREQUENCY_MIN_VALID_INTERVALS": 288,  # one day of valid timestamps (5 Dec 2026)
     # Minimum P >= 20% intervals for a legacy tag (0 = none).
     "LEGACY_MIN_INTERVALS": 0,
+    # VOLT-WATT (agreed 5 Dec 2026): the same two headline metrics.
+    #   required response rate = P above the ceiling / (estimate above the
+    #     ceiling + P above the ceiling with the estimate below or missing).
+    #     "Estimate" = the Stage 1 GHI counterfactual (uncurtailed_P). Failures
+    #     split into confirmed (estimate also above) and measured-only.
+    #     Not assessable below VW_MIN_RESPONSE_REQUIRED_INTERVALS intervals with
+    #     the estimate above the ceiling (the Volt-Watt "zone A").
+    #   non-conformance frequency = P above the ceiling / every valid interval
+    #     (any voltage, day and night); no estimate needed.
+    #   Comparison only: "maximum_output" (P above the ceiling / exposed
+    #     intervals, no sun test) and Milestone #3.
+    "VW_METRICS": ("required_response_rate", "nonconformance_frequency"),
+    "VW_COMPARISON_METRICS": ("maximum_output_rate", "milestone3_conformance_rate"),
+    "VW_MIN_RESPONSE_REQUIRED_INTERVALS": 10,
 }
 
 # ═══════════════════════════════════════════════════════════════════════════

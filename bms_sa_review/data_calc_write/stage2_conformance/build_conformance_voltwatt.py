@@ -21,7 +21,14 @@ COUNTS
   all_intervals_count  every valid interval for that site-day, any voltage.
                        The honest fleet-exposure denominator.
   assessable_count     (GHI table only) intervals where the counterfactual
-                       permits a conformance verdict at all.
+                       permits a conformance verdict at all = the REQUIRED
+                       RESPONSE RATE denominator (P above the ceiling OR the
+                       estimate above it).
+  response_required_count (GHI only) estimate above the ceiling: a response
+                       was required (the Volt-Watt "zone A"); site minimum.
+  nonconformance_confirmed_count (GHI only) P and estimate both above the
+                       ceiling. Measured-only failures =
+                       nonconformance_voltwattghi_count - this.
 
 SAFE-BY-DEFAULT
 ---------------
@@ -121,6 +128,8 @@ def create_table_ghi(aq, database, target=TARGET_GHI):
             null_uncurtailed_P_count          BIGINT,
             all_intervals_count               BIGINT,
             total_count                       BIGINT,
+            response_required_count           BIGINT,
+            nonconformance_confirmed_count    BIGINT,
             rating_basis                      STRING,
             voltage_aggregation               STRING,
             flex_selection                    STRING,
@@ -374,7 +383,29 @@ def _insert_sql_ghi(
             END AS null_uncurtailed_P,
 
             -- exposure flag carried forward (the rating column is not)
-            CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag
+            CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag,
+
+            -- REQUIRED RESPONSE RATE: a response was required (the GHI
+            -- estimate shows enough sun to exceed the ceiling). Same role as
+            -- Volt-VAr zone A; the site minimum is counted on this.
+            CASE
+                WHEN {vw_exposed}
+                     AND P_kW IS NOT NULL
+                     AND uncurtailed_P > max_P_volt_watt
+                THEN 1
+                ELSE 0
+            END AS response_required,
+
+            -- Failure split: confirmed = measured P AND the estimate are both
+            -- above the ceiling. Measured-only failures (estimate below or
+            -- missing) = nonconformance_voltwattghi_count - this.
+            CASE
+                WHEN {vw_exposed}
+                     AND P_kW > max_P_volt_watt
+                     AND uncurtailed_P > max_P_volt_watt
+                THEN 1
+                ELSE 0
+            END AS nonconformance_confirmed
 
         FROM limits
     )
@@ -417,6 +448,10 @@ def _insert_sql_ghi(
             AS all_intervals_count,
 
         sum(vw_exposed_flag) AS total_count,
+
+        sum(response_required) AS response_required_count,
+
+        sum(nonconformance_confirmed) AS nonconformance_confirmed_count,
 
         '{rating_basis}' AS rating_basis,
         '{voltage_aggregation}' AS voltage_aggregation,
@@ -544,14 +579,27 @@ def validate_basic(aq, database, target=TARGET_BASIC):
     return shape, dupes, coh
 
 
-def validate_ghi(aq, database, target=TARGET_GHI):
+def validate_ghi(aq, database, target=TARGET_GHI, check_split=True):
+    """check_split=False for tables built before response_required_count /
+    nonconformance_confirmed_count existed (the frozen _v2 table)."""
     shape = _shape(aq, database, target)
     dupes = _dupes(aq, database, target)
+    split = (
+        """,
+               sum(CASE WHEN response_required_count > assessable_count THEN 1 ELSE 0 END) AS required_above_assessable_rows,
+               sum(CASE WHEN nonconformance_confirmed_count > nonconformance_voltwattghi_count
+                          OR nonconformance_confirmed_count > response_required_count
+                        THEN 1 ELSE 0 END) AS confirmed_split_rows,
+               sum(CASE WHEN response_required_count + nonconformance_voltwattghi_count
+                             - nonconformance_confirmed_count <> assessable_count
+                        THEN 1 ELSE 0 END) AS denominator_identity_rows"""
+        if check_split else ""
+    )
     coh = aq(
         f"""
         SELECT sum(CASE WHEN curtailment_voltwattghi_sum < 0 THEN 1 ELSE 0 END) AS neg_curtailment_rows,
                sum(CASE WHEN assessable_count > total_count THEN 1 ELSE 0 END)  AS impossible_rows,
-               sum(CASE WHEN total_count > all_intervals_count THEN 1 ELSE 0 END) AS count_inversion_rows
+               sum(CASE WHEN total_count > all_intervals_count THEN 1 ELSE 0 END) AS count_inversion_rows{split}
         FROM {target}
     """,
         database=database,

@@ -1407,7 +1407,8 @@ def voltwatt_summary(site_day: pd.DataFrame, by_cohort: bool = True) -> pd.DataF
 
 
 def voltwatt_site_verdicts(site_day: pd.DataFrame, config=None) -> pd.DataFrame:
-    """One Volt-Watt verdict per site, on the same 10% rule as Volt-VAr."""
+    """COMPARISON ONLY: Volt-Watt maximum-output verdict (P above the ceiling /
+    exposed intervals, no sun test). Headlines: voltwatt_ghi_site_verdicts."""
     config = (config or se_params.CONFIG).validate()
     site = site_day.groupby("site_alias", as_index=False).agg(
         is_three_phase=("is_three_phase", "first"),
@@ -1509,32 +1510,27 @@ def voltwatt_verdict_measures(
 
 def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.DataFrame:
     """
-    D10b. Volt-Watt **response-supported** conformance -- section 5b.
+    Volt-Watt HEADLINE metrics (agreed 5 Dec 2026), one row per (site, AEST
+    date). "Estimate" = the D12 GHI counterfactual (uncurtailed_P).
 
-    Port of ``conformance_voltwattghi`` from ``Volt-Watt-ghi.ipynb``. Where
-    ``voltwatt_site_day`` asks only "did P exceed the ceiling", this first asks
-    "was there enough sun to find out", using the D12 counterfactual.
+    REQUIRED RESPONSE RATE:
+        failures    = exposed intervals with P above the ceiling
+        denominator = ``total_count``: exposed intervals where the estimate is
+                      above the ceiling (a response was required:
+                      ``response_required_count``) OR P is above the ceiling
+                      (a failure whatever the estimate says)
+        failure split: ``nonconformance_confirmed_count`` (estimate also above)
+                      and measured-only (= nonconformance_count - confirmed)
+        Missing estimate + P at or below the ceiling is unknown, not a pass.
+        (Milestone #3 counted those intervals as passes and dropped P above the
+        ceiling when the estimate was below; both changed.)
+    NON-CONFORMANCE FREQUENCY:
+        ``nonconformance_count`` / ``valid_count`` (every valid interval that
+        day, any voltage). Needs no estimate.
 
-    An exposed interval is **response-supported** -- i.e. it counts in the
-    denominator -- when::
-
-        uncurtailed_P > max_P_volt_watt   OR   uncurtailed_P IS NULL
-
-    The first branch is the real test: available power exceeded the permitted
-    ceiling, so an inverter that stayed below it demonstrably curtailed rather
-    than merely lacking sun. The second branch is Hossein's, reproduced
-    deliberately: where the counterfactual has no prediction the interval falls
-    back to the basic maximum-output test rather than being dropped. That keeps
-    the two variants comparable, but it means a poorly covered fleet quietly
-    reverts toward 5a -- so ``supported_by_model_count`` is reported alongside,
-    and any headline from this table should be read next to it.
-
-    Two outputs, and they are not the same thing:
-
-    ``nonconformance`` -- kW generated above the ceiling. A violation.
-    ``curtailment``     -- kW the counterfactual says were available but not
-                           generated, while staying below the ceiling.
-                           **Evidence of correct response**, not of a fault.
+    Curtailment (separate): ``curtailment_*`` = estimate - P where the
+    estimate is above the curve at the MEASURED V + P tol and P is below it,
+    over every interval above 253 V.
 
     Requires ``se_uncurtailedpv``. Notebook 04 section 5 builds it; the BOM
     extract alone is not enough.
@@ -1567,7 +1563,7 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
     curt_exposed = f"({v_scored} > {_A['VW']['V1']})"
     curt_limit = vw_ceiling_sql(v_scored, "rating_capacity", config.tolerance_fraction, 0.0)
 
-    return con.execute(
+    out = con.execute(
         f"""
         WITH data AS (
             SELECT i.site_alias, i.ts_aest, i.P_kW, {v} AS V,
@@ -1577,6 +1573,15 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
             {contract.cohort_join_sql('i')}
             WHERE {contract.cohort_where_sql(config)}
               AND i.P_kW IS NOT NULL AND {v} IS NOT NULL
+        ),
+        valid_days AS (
+            -- frequency denominator: every valid interval, any voltage
+            SELECT site_alias, CAST(ts_aest AS DATE) AS day_aest,
+                   any_value(is_three_phase) AS is_three_phase,
+                   any_value(state) AS state,
+                   any_value(rating_capacity) AS rating_kva,
+                   count(*) AS valid_count
+            FROM data GROUP BY site_alias, CAST(ts_aest AS DATE)
         ),
         above_253 AS (
             -- Everything Volt-Watt can act on (> 253 V). The conformance
@@ -1594,26 +1599,31 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
         ),
         scored AS (
             SELECT *,
+                   -- required response rate population (see docstring)
                    CASE WHEN conf_exposed
-                         AND (uncurtailed_P > max_P_volt_watt OR uncurtailed_P IS NULL)
+                         AND (uncurtailed_P > max_P_volt_watt OR P_kW > max_P_volt_watt)
                         THEN greatest(0, P_kW - max_P_volt_watt)
                         ELSE NULL END AS nonconformance_vwghi,
+                   (conf_exposed AND uncurtailed_P > max_P_volt_watt) AS response_required,
+                   (conf_exposed AND P_kW > max_P_volt_watt
+                    AND uncurtailed_P > max_P_volt_watt) AS nonconformance_confirmed,
                    CASE WHEN uncurtailed_P > max_P_curtailment AND P_kW < max_P_curtailment
                         THEN uncurtailed_P - P_kW
                         ELSE NULL END AS curtailment_vwghi
             FROM joined
         )
+        ,
+        agg AS (
         SELECT site_alias,
-               any_value(is_three_phase)                         AS is_three_phase,
-               any_value(state)                                  AS state,
                CAST(ts_aest AS DATE)                             AS day_aest,
-               any_value(rating_capacity)                        AS rating_kva,
                sum(P_kW) FILTER (WHERE conf_exposed)             AS P_kW_sum,
                count(*) FILTER (WHERE conf_exposed)              AS exposed_count,
                count(uncurtailed_P) FILTER (WHERE conf_exposed)  AS covered_count,
                count(*) FILTER (WHERE conf_exposed AND uncurtailed_P > max_P_volt_watt)
                                                                  AS supported_by_model_count,
-               -- Denominator: response-supported intervals, model-backed or fallback.
+               count(*) FILTER (WHERE response_required)         AS response_required_count,
+               count(*) FILTER (WHERE nonconformance_confirmed)  AS nonconformance_confirmed_count,
+               -- Required response rate denominator.
                count(nonconformance_vwghi)                       AS total_count,
                sum(nonconformance_vwghi)                         AS nonconformance_sum,
                sum(nonconformance_vwghi / nullif(rating_capacity, 0))
@@ -1622,47 +1632,64 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
                -- Curtailment over every interval above 253 V (measured V).
                count(*)                                          AS curtailment_exposed_count,
                sum(curtailment_vwghi)                            AS curtailment_sum,
-               count(*) FILTER (WHERE curtailment_vwghi > 0)     AS curtailment_count,
-               '{config.rating_basis}'                           AS rating_basis
+               count(*) FILTER (WHERE curtailment_vwghi > 0)     AS curtailment_count
         FROM scored
         GROUP BY site_alias, CAST(ts_aest AS DATE)
+        )
+        -- every valid site-day, so days without high voltage still count in
+        -- the frequency denominator
+        SELECT v.site_alias, v.is_three_phase, v.state, v.day_aest, v.rating_kva,
+               v.valid_count,
+               a.* EXCLUDE (site_alias, day_aest),
+               '{config.rating_basis}' AS rating_basis
+        FROM valid_days v
+        LEFT JOIN agg a USING (site_alias, day_aest)
         """
     ).df()
+    count_cols = [c for c in out.columns if c.endswith("_count")]
+    out[count_cols] = out[count_cols].fillna(0).astype("int64")
+    return out
 
 
 def voltwatt_ghi_summary(
     site_day: pd.DataFrame, by_cohort: bool = True
 ) -> pd.DataFrame:
     """
-    Fleet rates for the response-supported test, with its coverage exposed.
+    Fleet Volt-Watt headline rates (interval level) with the estimate coverage.
 
-    ``pct_supported_by_model`` is the number to read first. It is the share of
-    exposed intervals where the counterfactual actually established that power
-    was available. The remainder reached the denominator through the
-    ``uncurtailed_P IS NULL`` fallback and carries only 5a's evidence -- if that
-    share is large, this table is mostly 5a wearing a different name.
+    * ``pct_required_response_fail``: failures / (estimate above the ceiling +
+      failures); split into confirmed and measured-only.
+    * ``pct_frequency_fail``: failures / every valid interval.
+    * ``pct_covered``: share of exposed intervals with an estimate. Exposed
+      intervals with no estimate and P at or below the ceiling are unknown and
+      sit in neither the numerator nor the required-response denominator.
     """
     keys = ["is_three_phase"] if by_cohort else []
     rows = []
     for key, group in site_day.groupby(keys) if keys else [((), site_day)]:
         exposed = int(group.exposed_count.sum())
-        supported = int(group.total_count.sum())
-        model_backed = int(group.supported_by_model_count.sum())
+        denom = int(group.total_count.sum())
+        required = int(group.response_required_count.sum())
         nonconf = int(group.nonconformance_count.sum())
+        confirmed = int(group.nonconformance_confirmed_count.sum())
+        valid = int(group.valid_count.sum())
         rows.append(
             {
                 "cohort": ("three-phase" if key[0] else "single-phase")
                 if keys
                 else "all sites",
                 "n_sites": group.site_alias.nunique(),
+                "valid_intervals": valid,
                 "exposed_intervals": exposed,
-                "counterfactual_covered": int(group.covered_count.sum()),
+                "estimate_covered": int(group.covered_count.sum()),
                 "pct_covered": _pct(group.covered_count.sum(), exposed),
-                "response_supported_intervals": supported,
-                "supported_by_model": model_backed,
-                "pct_supported_by_model": _pct(model_backed, exposed),
-                "nonconformant_intervals": nonconf,
-                "pct_nonconformant_of_supported": _pct(nonconf, supported),
+                "response_required_intervals": required,
+                "required_response_denominator": denom,
+                "failures": nonconf,
+                "fail_confirmed": confirmed,
+                "fail_measured_only": nonconf - confirmed,
+                "pct_required_response_fail": _pct(nonconf, denom),
+                "pct_frequency_fail": _pct(nonconf, valid),
                 "excess_kWh": round(
                     float(group.nonconformance_sum.sum()) * C.INTERVAL_H, 2
                 ),
@@ -1678,21 +1705,44 @@ def voltwatt_ghi_summary(
 
 
 def voltwatt_ghi_site_verdicts(site_day: pd.DataFrame, config=None) -> pd.DataFrame:
-    """Same 10% rule, denominator = response-supported intervals."""
+    """
+    Volt-Watt HEADLINE verdicts per site (same 10% rule as Volt-VAr):
+
+    * required response rate -> ``verdict`` / ``nonconf_fraction``: failures /
+      (estimate above the ceiling + failures); "not assessable" below
+      VW_MIN_RESPONSE_REQUIRED_INTERVALS intervals with the estimate above the
+      ceiling. ``fail_confirmed`` / ``fail_measured_only`` split the failures.
+    * non-conformance frequency -> ``frequency_verdict`` /
+      ``frequency_fraction``: failures / every valid interval; "not
+      assessable" below FREQUENCY_MIN_VALID_INTERVALS. Mostly-daylight OEM
+      data make this read higher than Solar Analytics.
+    """
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
     config = (config or se_params.CONFIG).validate()
     site = site_day.groupby("site_alias", as_index=False).agg(
         is_three_phase=("is_three_phase", "first"),
         state=("state", "first"),
         exposed=("total_count", "sum"),
+        response_required=("response_required_count", "sum"),
         nonconf=("nonconformance_count", "sum"),
+        fail_confirmed=("nonconformance_confirmed_count", "sum"),
+        valid=("valid_count", "sum"),
         excess_kW_sum=("nonconformance_sum", "sum"),
     )
+    site["fail_measured_only"] = site.nonconf - site.fail_confirmed
     site["nonconf_fraction"] = _safe_fraction(site.nonconf, site.exposed)
+    ok = site.response_required.where(
+        site.response_required >= CONFORMANCE["VW_MIN_RESPONSE_REQUIRED_INTERVALS"], 0)
     site["verdict"] = _verdict(
-        site.nonconf_fraction,
-        site.exposed,
-        config.site_nonconf_threshold,
-        empty_label="not supported",
+        site.nonconf_fraction, ok, config.site_nonconf_threshold,
+        empty_label="not assessable",
+    )
+    site["frequency_fraction"] = _safe_fraction(site.nonconf, site.valid)
+    okf = site.valid.where(site.valid >= CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"], 0)
+    site["frequency_verdict"] = _verdict(
+        site.frequency_fraction, okf, config.site_nonconf_threshold,
+        empty_label="not assessable",
     )
     return site
 

@@ -163,12 +163,39 @@ def fetch_vw_site_year(aq, config):
     )
 
 
+def table_columns(aq, config, table):
+    """Column names of a Stage 2 table (metadata query, no data scanned)."""
+    cols = aq(
+        f"""
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = '{config.database.lower()}'
+          AND table_name = '{table.lower()}'
+    """,
+        database=config.database,
+    )
+    return set(cols["column_name"].str.lower())
+
+
 def fetch_vw_response_site_year(aq, config):
+    """
+    Volt-Watt GHI table per site-year. Feeds BOTH headline metrics:
+      required response rate: nonconf_count / response_supported_count
+        (assessable_count), minimum on response_required_count;
+      non-conformance frequency: nonconf_count / all_intervals_count.
+    response_required_count and nonconf_confirmed_count exist only in tables
+    built after 5 Dec 2026; for older tables they come back as NULL.
+    """
     table = config.tables["conformance_voltwattghi"]
+    have = table_columns(aq, config, table)
+    new_cols = ""
+    for col, alias in (("response_required_count", "response_required_count"),
+                       ("nonconformance_confirmed_count", "nonconf_confirmed_count")):
+        new_cols += (f"sum({col}) AS {alias},\n               " if col in have
+                     else f"CAST(NULL AS BIGINT) AS {alias},\n               ")
     return aq(
         f"""
         SELECT site_id, year,
-               sum(nonconformance_voltwattghi_count) AS nonconf_count,
+               {new_cols}sum(nonconformance_voltwattghi_count) AS nonconf_count,
                sum(nonconformance_voltwattghi_sum) AS nonconf_kw_sum,
                sum(curtailment_voltwattghi_count) AS curtailed_count,
                sum(curtailment_voltwattghi_sum) AS curtailed_kw_sum,

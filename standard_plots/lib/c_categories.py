@@ -25,7 +25,7 @@ Volt-VAr   per zone (A response required, B sufficient power + voltage deadband,
 Volt-VAr   legacy breakdown (mode="voltvar_legacy"): the pre-rework categories
 legacy     (P >= 20% at any voltage; nearest-edge Q_impact; low power not assessable).
 Volt-Watt  above the ceiling (non-conformant), at or below the ceiling (conformant);
-           not judged: not exposed (V <= 253 V).
+           not judged: not exposed (ceiling with tolerances at or above 100%, V <= 255.65 V).
 
 Site tags (unit="sites", C.3, and site_verdicts for family D)
 --------------------------------------------------------------
@@ -103,7 +103,7 @@ VV_LEGACY = [
 VW = [
     ("nonconformant", "Above ceiling", C.VOLTWATT_CATEGORY["nonconformant"]),
     ("conformant", "At or below ceiling", C.VOLTWATT_CATEGORY["conformant"]),
-    ("not_exposed", "Not exposed (V ≤ 253 V)", C.VOLTWATT_CATEGORY["not_exposed"]),
+    ("not_exposed", "Not exposed (ceiling ≥ 100%)", C.VOLTWATT_CATEGORY["not_exposed"]),
 ]
 SITES = [
     ("nonconformant", "Non-conformant site", C.STATUS["nonconformant"]),
