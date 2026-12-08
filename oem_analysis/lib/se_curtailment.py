@@ -1173,7 +1173,7 @@ def voltwatt_curtailment_site_year(
     Per exposed interval (V > 253 V), with ``ceiling = vw_max_p(V, S) + 4%``:
 
     ==========================  ====================================================
-    ``curtailed_kW``            ``uncurtailed_P - P_kW``   (Hossein's definition)
+    ``curtailed_kW``            ``uncurtailed_P - P_kW``   (Milestone #3 definition)
                                 counted only when ``uncurtailed_P > ceiling``
                                 AND ``P_kW < ceiling`` -- i.e. power was available
                                 above the ceiling and the site stayed below it.

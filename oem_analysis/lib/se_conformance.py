@@ -1007,6 +1007,135 @@ def _apply_denominator(frame, denominator, count_col, min_intervals):
     return frame
 
 
+#: The two headline metrics (agreed 5 Dec 2026), same as Solar Analytics.
+HEADLINE_METRICS = ("required_response_rate", "nonconformance_frequency")
+
+
+def is_voltwatt_ghi_frame(site_day: pd.DataFrame) -> bool:
+    """True for a ``voltwatt_ghi_site_day`` frame (the Volt-Watt headline)."""
+    return "response_required_count" in site_day.columns
+
+
+def headline_verdicts(
+    site_day: pd.DataFrame,
+    mode: str = "voltvar",
+    metric: str = "required_response_rate",
+    config=None,
+) -> pd.DataFrame:
+    """
+    One row per site, one metric, in a common layout, for every SolarEdge
+    table, figure, sweep and joint view:
+
+        site_alias, is_three_phase, state, verdict, fraction,
+        numerator, denominator  (the counts the fraction is taken over),
+        min_count               (the count the not-assessable minimum is on),
+        mode, metric, denominator_label
+
+    mode:
+      * ``"voltvar"``  -- ``voltvar_site_day`` frame
+      * ``"voltwatt"`` -- ``voltwatt_ghi_site_day`` frame (headline)
+      * ``"voltwatt_max_output"`` -- ``voltwatt_site_day`` frame, COMPARISON
+        only (P above the ceiling / exposed intervals, no sun test; metric is
+        ignored).
+    metric: ``"required_response_rate"`` or ``"nonconformance_frequency"``.
+    """
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    config = (config or se_params.CONFIG).validate()
+    if mode == "voltwatt_max_output":
+        v = voltwatt_site_verdicts(site_day, config)
+        out = v.assign(fraction=v.nonconf_fraction, numerator=v.nonconf,
+                       denominator=v.exposed, min_count=v.exposed)
+        out["metric"] = "maximum_output_rate"
+        out["denominator_label"] = "exposed intervals (ceiling below 100%), no sun test"
+    else:
+        if metric not in HEADLINE_METRICS:
+            raise ValueError(f"metric must be one of {HEADLINE_METRICS}, got {metric!r}")
+        if mode == "voltvar":
+            v = voltvar_site_verdicts(site_day, config)
+            rr = dict(numerator=v.reduced_nonconf, denominator=v.assessable,
+                      min_count=v.zone_a,
+                      label="zone A + failing zone C (min 10 zone A)")
+        elif mode == "voltwatt":
+            if not is_voltwatt_ghi_frame(site_day):
+                raise ValueError(
+                    "mode='voltwatt' needs the voltwatt_ghi_site_day frame (the "
+                    "headline); use mode='voltwatt_max_output' for voltwatt_site_day"
+                )
+            v = voltwatt_ghi_site_verdicts(site_day, config)
+            rr = dict(numerator=v.nonconf, denominator=v.exposed,
+                      min_count=v.response_required,
+                      label="estimate above the ceiling + failures (min 10 response-required)")
+        else:
+            raise ValueError(f"unknown mode {mode!r}")
+        if metric == "required_response_rate":
+            out = v.assign(fraction=v.nonconf_fraction, numerator=rr["numerator"],
+                           denominator=rr["denominator"], min_count=rr["min_count"])
+            out["denominator_label"] = rr["label"]
+        else:
+            numer = v.freq_fail if mode == "voltvar" else v.nonconf
+            out = v.assign(verdict=v.frequency_verdict, fraction=v.frequency_fraction,
+                           numerator=numer, denominator=v.valid, min_count=v.valid)
+            out["denominator_label"] = (
+                f"every valid interval (min {CONFORMANCE['FREQUENCY_MIN_VALID_INTERVALS']})")
+        out["metric"] = metric
+    out["mode"] = mode
+    keep = ["site_alias", "is_three_phase", "state", "verdict", "fraction", "numerator",
+            "denominator", "min_count", "mode", "metric", "denominator_label"]
+    return out[keep].copy()
+
+
+def headline_crosstab(site_day: pd.DataFrame, mode: str = "voltvar", config=None) -> pd.DataFrame:
+    """Sites by verdict and cohort for BOTH headline metrics, side by side."""
+    frames = []
+    for m in HEADLINE_METRICS:
+        h = headline_verdicts(site_day, mode, m, config)
+        h["cohort"] = h.is_three_phase.map({False: "single-phase", True: "three-phase"})
+        t = pd.crosstab(h.cohort, h.verdict, margins=True, margins_name="all sites")
+        conf = t["conformant"] if "conformant" in t else 0
+        nonc = t["non-conformant"] if "non-conformant" in t else 0
+        assessed = (conf + nonc).replace(0, np.nan)
+        t["pct_conformant_of_assessable"] = (100 * conf / assessed).round(1)
+        t.columns = pd.MultiIndex.from_product([[m], t.columns])
+        frames.append(t)
+    return pd.concat(frames, axis=1)
+
+
+def headline_breakdown(con, site_day: pd.DataFrame, mode: str = "voltvar",
+                       by: str = "site_state", config=None) -> pd.DataFrame:
+    """
+    Both headline metrics by a fleet dimension (``site_state``,
+    ``capacity_band``, ``postcode`` or ``cohort``): sites, assessable sites
+    and % of assessable sites conformant, for the required response rate and
+    the frequency, plus the pooled interval failure share of each.
+    mode as in ``headline_verdicts`` ("voltvar", "voltwatt" with the GHI frame).
+    """
+    enriched = enrich_site_day(con, site_day)
+    if by == "cohort":
+        enriched["cohort"] = enriched.is_three_phase.map(
+            {True: "three-phase", False: "single-phase"})
+    dims = enriched[["site_alias", by]].drop_duplicates("site_alias")
+    out = None
+    for m in HEADLINE_METRICS:
+        h = headline_verdicts(site_day, mode, m, config).merge(dims, on="site_alias", how="left")
+        h["ok"] = h.verdict.isin(["conformant", "non-conformant"])
+        h["conf"] = h.verdict == "conformant"
+        g = h.groupby(by, observed=True).agg(
+            n_sites=("site_alias", "nunique"),
+            assessable=("ok", "sum"), conformant=("conf", "sum"),
+            numerator=("numerator", "sum"), denominator=("denominator", "sum"),
+        ).reset_index()
+        short = "rr" if m == "required_response_rate" else "freq"
+        g[f"{short}_assessable_sites"] = g.assessable
+        g[f"{short}_pct_conformant"] = _pct(g.conformant, g.assessable)
+        g[f"{short}_pct_intervals_fail"] = _pct(g.numerator, g.denominator)
+        keep = [by, f"{short}_assessable_sites", f"{short}_pct_conformant",
+                f"{short}_pct_intervals_fail"]
+        out = g[[by, "n_sites"] + keep[1:]] if out is None else out.merge(g[keep], on=by)
+    return out.sort_values(by if isinstance(out[by].dtype, pd.CategoricalDtype) else "n_sites",
+                           ascending=isinstance(out[by].dtype, pd.CategoricalDtype))
+
+
 VERDICT_MEASURES = {
     "pct_sites": ("% of sites", "one vote each"),
     "pct_intervals": ("% of intervals", "volume-weighted"),
@@ -1021,6 +1150,7 @@ def site_verdict_measures(
     by_cohort: bool = True,
     denominator: str = "all",
     min_intervals: int = 1,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
     The 10% site verdict expressed in the same four currencies as
@@ -1043,14 +1173,17 @@ def site_verdict_measures(
     import numpy as np
 
     config = (config or se_params.CONFIG).validate()
-    verdicts = voltvar_site_verdicts(site_day, config)[
-        ["site_alias", "verdict", "is_three_phase"]
-    ]
+    # metric: "required_response_rate" (default) or "nonconformance_frequency";
+    # pct_intervals is then over that metric's denominator. "assessed" drops
+    # the metric's not-assessable sites.
+    h = headline_verdicts(site_day, "voltvar", metric, config)
+    verdicts = h[["site_alias", "verdict", "is_three_phase"]].assign(
+        assessable=h.denominator,
+        _ok=h.verdict.isin(["conformant", "non-conformant"]).astype(int))
 
     energy_cols = [f"{c}_sum" for c in REDUCED_NONCONF]
     pu_cols = [f"{c}_pu_sum" for c in REDUCED_NONCONF]
     per_site = site_day.groupby("site_alias", as_index=False).agg(
-        assessable=("total_count", "sum"),
         **{c: (c, "sum") for c in energy_cols + pu_cols},
     )
     per_site["kvar_sum"] = per_site[energy_cols].sum(axis=1)
@@ -1059,7 +1192,7 @@ def site_verdict_measures(
     frame["cohort"] = frame.is_three_phase.map(
         {True: "three-phase", False: "single-phase"}
     )
-    frame = _apply_denominator(frame, denominator, "assessable", min_intervals)
+    frame = _apply_denominator(frame, denominator, "_ok", 1)
 
     keys = ["cohort"] if by_cohort else []
     rows = []
@@ -1072,6 +1205,7 @@ def site_verdict_measures(
             rows.append(
                 {
                     "cohort": cohort,
+                    "metric": metric,
                     "denominator": denominator,
                     "verdict": verdict,
                     "n_sites": len(sub),
@@ -1114,7 +1248,7 @@ def voltvar_measures(
 
     ``kvarh``
         Total reactive-energy shortfall, sum over intervals of
-        ``least(|Q - Q_min|, |Q - Q_max|)`` x ``INTERVAL_H``. This is Hossein's
+        ``least(|Q - Q_min|, |Q - Q_max|)`` x ``INTERVAL_H``. This is the Milestone #3
         ``sum(Q_adverse)`` etc. converted from kvar-intervals into kVArh. It is
         size- and volume-weighted: big sites and long records dominate. Answers
         "how much reactive support was actually missing".
@@ -1441,6 +1575,7 @@ def voltwatt_verdict_measures(
     by_cohort: bool = True,
     denominator: str = "all",
     min_intervals: int = 1,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
     The Volt-Watt 10% verdict in the same four currencies as the Volt-VAr one.
@@ -1466,12 +1601,17 @@ def voltwatt_verdict_measures(
     import numpy as np
 
     config = (config or se_params.CONFIG).validate()
-    verdicts = voltwatt_site_verdicts(site_day, config)[
-        ["site_alias", "verdict", "is_three_phase"]
-    ]
+    # HEADLINE when given the voltwatt_ghi_site_day frame (metric = required
+    # response rate or frequency); the basic voltwatt_site_day frame gives the
+    # maximum-output COMPARISON (metric ignored).
+    mode = "voltwatt" if is_voltwatt_ghi_frame(site_day) else "voltwatt_max_output"
+    h = headline_verdicts(site_day, mode, metric, config)
+    metric = h.metric.iloc[0] if len(h) else metric
+    verdicts = h[["site_alias", "verdict", "is_three_phase"]].assign(
+        exposed=h.denominator,
+        _ok=h.verdict.isin(["conformant", "non-conformant"]).astype(int))
 
     per_site = site_day.groupby("site_alias", as_index=False).agg(
-        exposed=("total_count", "sum"),
         excess_kW_sum=("nonconformance_sum", "sum"),
         excess_pu_sum=("nonconformance_pu_sum", "sum"),
     )
@@ -1479,7 +1619,7 @@ def voltwatt_verdict_measures(
     frame["cohort"] = frame.is_three_phase.map(
         {True: "three-phase", False: "single-phase"}
     )
-    frame = _apply_denominator(frame, denominator, "exposed", min_intervals)
+    frame = _apply_denominator(frame, denominator, "_ok", 1)
 
     keys = ["cohort"] if by_cohort else []
     rows = []
@@ -1492,6 +1632,7 @@ def voltwatt_verdict_measures(
             rows.append(
                 {
                     "cohort": cohort,
+                    "metric": metric,
                     "denominator": denominator,
                     "verdict": verdict,
                     "n_sites": len(sub),
@@ -1748,7 +1889,8 @@ def voltwatt_ghi_site_verdicts(site_day: pd.DataFrame, config=None) -> pd.DataFr
 
 
 def denominator_comparison(
-    site_day: pd.DataFrame, mode: str = "voltvar", config=None, min_intervals: int = 1
+    site_day: pd.DataFrame, mode: str = "voltvar", config=None, min_intervals: int = 1,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
     The same verdicts under both site-denominator conventions, side by side.
@@ -1769,17 +1911,18 @@ def denominator_comparison(
     headlines differ by roughly 57 percentage points.
     """
     config = (config or se_params.CONFIG).validate()
-    if mode not in ("voltvar", "voltwatt"):
-        raise ValueError(f"mode must be 'voltvar' or 'voltwatt', got {mode!r}")
-
-    if mode == "voltvar":
-        verdicts = voltvar_site_verdicts(site_day, config)
-        count_col, excluded_label = "assessable", "not assessable"
-        denom_label = "required-response intervals (zone A + failing zone C)"
-    else:
-        verdicts = voltwatt_site_verdicts(site_day, config)
-        count_col, excluded_label = "exposed", "not exposed"
-        denom_label = "voltage-exposed intervals (V > 253 V)"
+    if mode not in ("voltvar", "voltwatt", "voltwatt_max_output"):
+        raise ValueError(f"mode must be 'voltvar', 'voltwatt' or 'voltwatt_max_output', got {mode!r}")
+    if mode == "voltwatt" and not is_voltwatt_ghi_frame(site_day):
+        mode = "voltwatt_max_output"  # basic frame: comparison metric
+    h = headline_verdicts(site_day, mode, metric, config)
+    verdicts = h.rename(columns={"fraction": "nonconf_fraction"})
+    # "assessed" = the metric's own assessability (min_intervals can raise it)
+    verdicts["assessable"] = verdicts.verdict.isin(["conformant", "non-conformant"]) & (
+        verdicts.min_count.fillna(0) >= min_intervals)
+    count_col = "assessable"
+    excluded_label = "not assessable"
+    denom_label = verdicts.denominator_label.iloc[0] if len(verdicts) else ""
 
     verdicts = verdicts.copy()
     verdicts["cohort"] = verdicts.is_three_phase.map(
@@ -1790,21 +1933,22 @@ def denominator_comparison(
     groups = list(verdicts.groupby("cohort")) + [("all sites", verdicts)]
     for cohort, group in groups:
         in_table = len(group)
-        assessed = group[group[count_col].fillna(0) >= min_intervals]
+        assessed = group[group[count_col]]
         n_assessed = len(assessed)
-        conf = int((group.verdict == "conformant").sum())
-        nonconf = int((group.verdict == "non-conformant").sum())
+        conf = int((assessed.verdict == "conformant").sum())
+        nonconf = int((assessed.verdict == "non-conformant").sum())
         excluded = in_table - n_assessed
         rows.append(
             {
                 "mode": "Volt-VAr" if mode == "voltvar" else "Volt-Watt",
+                "metric": verdicts.metric.iloc[0] if len(verdicts) else metric,
                 "cohort": cohort,
                 "denominator_intervals": denom_label,
                 "n_sites_in_table": in_table,
                 "n_assessed_sites": n_assessed,
                 f"n_{excluded_label.replace(' ', '_')}": excluded,
                 "pct_excluded": _pct(excluded, in_table),
-                # Hossein / bms_sa_review: denominator = assessed sites only
+                # Milestone #3 / Solar Analytics convention: assessed sites only
                 "pct_conformant_assessed": _pct(conf, n_assessed),
                 "pct_nonconformant_assessed": _pct(nonconf, n_assessed),
                 # fleet assurance: denominator = every site in the cohort
@@ -1831,8 +1975,7 @@ def denominator_note(comparison: pd.DataFrame) -> None:
         )
         print(f"  and both give {row.pct_conformant_assessed:.1f}% conformant.")
         print("\n  Worth stating explicitly rather than leaving implied: the choice")
-        print("  that moves the Volt-Watt headline by ~57 points is immaterial here,")
-        print("  because Volt-VAr's band (V > 240 V, P >= 0.2 S) catches every site.")
+        print("  of denominator matters only where many sites are not assessable.")
         return
 
     print(f"{row['mode']} — the same sites, two defensible denominators:\n")
@@ -1862,7 +2005,8 @@ JOINT_UNTESTED = ("Volt-Watt not tested", "Volt-VAr not assessable", "neither te
 
 
 def joint_site_verdicts(
-    con, vvar_site_day: pd.DataFrame, vwatt_site_day: pd.DataFrame, config=None
+    con, vvar_site_day: pd.DataFrame, vwatt_site_day: pd.DataFrame, config=None,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
     One row per site carrying BOTH verdicts, plus the joint class.
@@ -1883,22 +2027,26 @@ def joint_site_verdicts(
     """
     config = (config or se_params.CONFIG).validate()
 
-    vvar = voltvar_site_verdicts(vvar_site_day, config)[
-        ["site_alias", "verdict", "assessable", "nonconf_fraction"]
+    # Same headline metric on both functions. Pass the voltwatt_ghi_site_day
+    # frame for the Volt-Watt headline; the basic frame falls back to the
+    # maximum-output COMPARISON.
+    vw_mode = "voltwatt" if is_voltwatt_ghi_frame(vwatt_site_day) else "voltwatt_max_output"
+    vvar = headline_verdicts(vvar_site_day, "voltvar", metric, config)[
+        ["site_alias", "verdict", "denominator", "fraction"]
     ].rename(
         columns={
             "verdict": "vvar_verdict",
-            "assessable": "vvar_assessable",
-            "nonconf_fraction": "vvar_nonconf_frac",
+            "denominator": "vvar_assessable",
+            "fraction": "vvar_nonconf_frac",
         }
     )
-    vwatt = voltwatt_site_verdicts(vwatt_site_day, config)[
-        ["site_alias", "verdict", "exposed", "nonconf_fraction"]
+    vwatt = headline_verdicts(vwatt_site_day, vw_mode, metric, config)[
+        ["site_alias", "verdict", "denominator", "fraction"]
     ].rename(
         columns={
             "verdict": "vwatt_verdict",
-            "exposed": "vwatt_exposed",
-            "nonconf_fraction": "vwatt_nonconf_frac",
+            "denominator": "vwatt_exposed",
+            "fraction": "vwatt_nonconf_frac",
         }
     )
 
@@ -1912,7 +2060,8 @@ def joint_site_verdicts(
     joint = meta.merge(vvar, on="site_alias", how="inner").merge(
         vwatt, on="site_alias", how="left"
     )
-    joint["vwatt_verdict"] = joint.vwatt_verdict.fillna("not exposed")
+    joint["vwatt_verdict"] = joint.vwatt_verdict.fillna("not assessable")
+    joint["metric"] = metric
     joint["vwatt_exposed"] = joint.vwatt_exposed.fillna(0)
 
     joint["cohort"] = joint.is_three_phase.map(
@@ -1964,8 +2113,8 @@ def joint_conformance_summary(joint: pd.DataFrame) -> pd.DataFrame:
     for label, count in excluded.items():
         print(f"  excluded — {label}: {count:,}")
     print("\n  'Only one' is only meaningful inside the testable population. A site")
-    print("  that never saw 253 V has no Volt-Watt result to compare, and counting")
-    print("  it as conforming would measure exposure rather than behaviour.")
+    print("  not assessable on Volt-Watt has no result to compare, and counting it")
+    print("  as conforming would measure exposure rather than behaviour.")
     return out
 
 

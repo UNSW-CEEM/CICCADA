@@ -439,7 +439,8 @@ def plot_conformance_dashboard(measures, figsize=(12.5, 12.0)):
         # kVArh totals scale with cohort size, so a shared axis would invite a
         # comparison of fleet sizes dressed up as a comparison of behaviour.
         share = key != "kvarh"
-        top = max(1e-9, float(measures[key].max())) * 1.22 if share else None
+        col_max = float(np.nan_to_num(measures[key].max(), nan=0.0))
+        top = (col_max if col_max > 0 else 1.0) * 1.22 if share else None  # see plot_site_verdicts
 
         for c, cohort in enumerate(cohorts):
             ax = axes[r][c]
@@ -447,8 +448,12 @@ def plot_conformance_dashboard(measures, figsize=(12.5, 12.0)):
             heights = [float(g.loc[cat, key]) for cat in Q_CATEGORIES]
             bars = ax.bar(x, heights, width=0.72, color=colours, alpha=0.9)
 
-            hi = max(heights) if max(heights) > 0 else 1.0
+            finite = [h for h in heights if np.isfinite(h)]
+            hi = max(finite) if finite and max(finite) > 0 else 1.0
+            ylim_top = top if share else hi * 1.22
             for bar, h in zip(bars, heights):
+                if not np.isfinite(h):
+                    continue
                 fmt = (
                     format(h, ",.0f")
                     if key == "kvarh"
@@ -460,13 +465,13 @@ def plot_conformance_dashboard(measures, figsize=(12.5, 12.0)):
                 )
                 ax.text(
                     bar.get_x() + bar.get_width() / 2,
-                    h + 0.03 * hi,
+                    h + 0.03 * ylim_top / 1.22,
                     fmt,
                     ha="center",
                     fontsize=7.2,
                 )
 
-            ax.set_ylim(0, top if share else hi * 1.22)
+            ax.set_ylim(0, ylim_top)
             ax.set_xticks(x)
             ax.set_xticklabels(labels if r == len(keys) - 1 else [], fontsize=7.8)
             ax.grid(color="#ebebeb", lw=0.5, axis="y")
@@ -568,7 +573,11 @@ def plot_site_verdicts(
     for r, key in enumerate(keys):
         title, subtitle = measures[key]
         share = key not in ("kvarh", "kwh")
-        top = max(1e-9, float(verdicts[key].max())) * 1.24 if share else None
+        # All-zero (or all-NaN) rows: fall back to a unit axis. A 1e-9 axis
+        # with labels placed at 0.03 put text ~1e7 axis-heights above the plot
+        # and blew the saved image up to billions of pixels.
+        col_max = float(np.nan_to_num(verdicts[key].max(), nan=0.0))
+        top = (col_max if col_max > 0 else 1.0) * 1.24 if share else None
 
         for c, cohort in enumerate(cohorts):
             ax = axes[r][c]
@@ -580,8 +589,12 @@ def plot_site_verdicts(
                 x, heights, width=0.62, color=[colours[v] for v in present], alpha=0.9
             )
 
-            hi = max(heights) if max(heights) > 0 else 1.0
+            finite = [h for h in heights if np.isfinite(h)]
+            hi = max(finite) if finite and max(finite) > 0 else 1.0
+            ylim_top = top if share else hi * 1.24
             for bar, h in zip(bars, heights):
+                if not np.isfinite(h):
+                    continue
                 fmt = (
                     format(h, ",.0f")
                     if key in ("kvarh", "kwh")
@@ -593,13 +606,13 @@ def plot_site_verdicts(
                 )
                 ax.text(
                     bar.get_x() + bar.get_width() / 2,
-                    h + 0.03 * hi,
+                    h + 0.03 * ylim_top / 1.24,
                     fmt,
                     ha="center",
                     fontsize=7.8,
                 )
 
-            ax.set_ylim(0, top if share else hi * 1.24)
+            ax.set_ylim(0, ylim_top)
             ax.set_xticks(x)
             ax.set_xticklabels(
                 [v.replace("-", "-\n") for v in present] if r == len(keys) - 1 else [],
@@ -632,9 +645,12 @@ def plot_site_verdicts(
     thr = (config.site_nonconf_threshold if config is not None else 0.10) * 100
     if denominator is None:
         denominator = (
-            "reduced non-conformance = adverse + inactive + shortfall"
-            if mode == "Volt-VAr"
-            else "P above the ceiling + 4%"
+            ("strict failures / every valid interval"
+             if "frequency" in mode
+             else "reduced non-conformance = adverse + inactive + shortfall")
+            if mode.startswith("Volt-VAr")
+            else ("P above the ceiling / every valid interval" if "frequency" in mode
+                  else "P above the ceiling")
         )
     fig.suptitle(
         f"{mode} site verdicts on the {thr:.0f}% rule ({denominator})",

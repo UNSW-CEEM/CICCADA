@@ -426,6 +426,18 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
     a = pd.DataFrame(
         {"curve": curve, "ceiling": ceil, "exposed": exposed, "nc_pct": nc}, index=day.t
     )
+    # REQUIRED RESPONSE RATE view (needs the GHI estimate, P_pot): a response
+    # was required where the estimate is above the ceiling; the denominator is
+    # those intervals plus failures (P above the ceiling) whatever the estimate.
+    if day.p_pot_pct is not None:
+        pot = day.p_pot_pct.reindex(day.t)
+        a["required"] = exposed & (pot > ceil).fillna(False)
+        a["rr_counted"] = a.required | (a.nc_pct > 0)
+        a["fail_confirmed"] = a.required & (a.nc_pct > 0)
+    else:
+        a["required"] = np.nan
+        a["rr_counted"] = np.nan
+        a["fail_confirmed"] = np.nan
     if day.p_pot_pct is not None:
         # Curtailment (measured V): every interval above 253 V, against the
         # curve at the measured V + P tol (not the tolerance-widened ceiling).
@@ -835,11 +847,20 @@ def panel_nc_voltwatt(ax, day: SiteDay, vw: pd.DataFrame):
     ax.axhline(0, color=C.REFERENCE["zero"], lw=0.5)
     ax.set_ylabel("Volt-Watt NC\n(pp above ceiling)")
     kwh = float((vw.nc_pct / 100 * day.rating_kva).sum() * day.interval_h)
+    n_fail = int((vw.nc_pct > 0).sum())
+    if "required" in vw and vw.required.notna().any():
+        req = vw.required.astype(bool)
+        _shade(ax, day.t, req, C.STATUS["conformant"], 0.10)
+        rr = (f"  ·  response required {int(req.sum())}  ·  required-response failures "
+              f"{n_fail}/{int(vw.rr_counted.astype(bool).sum())} "
+              f"(confirmed {int(vw.fail_confirmed.astype(bool).sum())})")
+    else:
+        rr = "  ·  no GHI estimate: required response not shown"
     ax.text(
         0.99,
         0.95,
-        f"Exposed {int(vw.exposed.sum())}/{len(vw)} intervals  ·  NC {int((vw.nc_pct > 0).sum())}"
-        f"  ·  {kwh:.2f} kWh above ceiling",
+        f"Exposed {int(vw.exposed.sum())}/{len(vw)} intervals  ·  above ceiling {n_fail}"
+        f"  ·  {kwh:.2f} kWh above ceiling" + rr,
         transform=ax.transAxes,
         ha="right",
         va="top",

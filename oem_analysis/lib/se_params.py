@@ -23,7 +23,7 @@ _DAY_NIGHT = ("all", "day", "night")
 _PHASE_COHORTS = ("all", "single", "three")
 _DERATING_SELECTIONS = ("include", "exclude", "only")
 _ANOMALY_SELECTIONS = ("exclude", "include")
-_ORIENTATIONS = ("as_delivered", "flipped")
+_ORIENTATIONS = ("per_phase", "as_delivered", "flipped")
 
 
 @dataclass(frozen=True)
@@ -73,17 +73,15 @@ class SEAnalysisConfig:
     phase_cohort: str = "all"
 
     #: Reactive-power orientation applied at ANALYSIS time, on top of whatever the
-    #: store holds. A parameter rather than an ingest constant, so the unresolved
-    #: sign question can be swept in D15 without a 10-minute rebuild.
+    #: store holds (no rebuild needed):
     #:
-    #:   "as_delivered"  use the store as-is (OEM's own sign)
-    #:   "flipped"       negate it
-    #:
-    #: Default "as_delivered": the fleet test fits 213 sites this way against 106
-    #: flipped, and the three-phase cohort 86:1. It is NOT unanimous -- 106 sites
-    #: are misoriented under this default, which is exactly what se_adverse exists
-    #: to separate out. See se_config section 3.
-    reactive_orientation: str = "as_delivered"
+    #:   "per_phase"     DEFAULT. Multiply Q by the per-phase-type conventions in
+    #:                   config/se_config.py: SINGLE_PHASE_CONVENTION (-1.0) for
+    #:                   single-phase sites, THREE_PHASE_CONVENTION (+1.0) for
+    #:                   three-phase sites. See se_config section 3 for the basis.
+    #:   "as_delivered"  sensitivity: the store as-is for every site (+1)
+    #:   "flipped"       sensitivity: negated for every site (-1)
+    reactive_orientation: str = "per_phase"
 
     # --- cohort filters ---------------------------------------------------
     day_night: str = "all"

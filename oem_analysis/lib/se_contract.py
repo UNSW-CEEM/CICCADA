@@ -158,12 +158,26 @@ def q_expr(config, alias: str = "i", column: str = "Q_kvar") -> str:
     ``i.Q_kvar`` directly, so that a single config change re-orients the whole
     analysis and nothing is left behind on the old convention.
 
+    ``per_phase`` (default) multiplies by SINGLE_PHASE_CONVENTION or
+    THREE_PHASE_CONVENTION (config/se_config.py) by the site's phase type;
     ``as_delivered`` returns the column untouched; ``flipped`` negates it.
     """
     config = config.validate()
     if config.reactive_orientation == "as_delivered":
         return f"{alias}.{column}"
-    return f"(-1.0 * {alias}.{column})"
+    if config.reactive_orientation == "flipped":
+        return f"(-1.0 * {alias}.{column})"
+    # "per_phase": SINGLE_PHASE_CONVENTION / THREE_PHASE_CONVENTION from
+    # config/se_config.py, by the site's phase type. A site with unknown phase
+    # type keeps the stored sign.
+    single = float(C.SINGLE_PHASE_CONVENTION)
+    three = float(C.THREE_PHASE_CONVENTION)
+    return (
+        f"((CASE (SELECT s_q.is_three_phase FROM se_site s_q "
+        f"WHERE s_q.site_alias = {alias}.site_alias) "
+        f"WHEN TRUE THEN {three!r} WHEN FALSE THEN {single!r} ELSE 1.0 END) "
+        f"* {alias}.{column})"
+    )
 
 
 def voltage_sql(aggregation: str, alias: str = "i") -> str:

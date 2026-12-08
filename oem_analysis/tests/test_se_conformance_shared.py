@@ -81,7 +81,9 @@ def _fake_con(seed=3, n_sites=5, days=3):
     return con, pd.concat(rows, ignore_index=True), pd.DataFrame(caps)
 
 
-CFG = se_params.CONFIG.with_changes(months=("2025-01",))
+# The scorer tests compare against the raw (unoriented) fake Q, so pin the
+# orientation; the per-phase sign convention has its own test below.
+CFG = se_params.CONFIG.with_changes(months=("2025-01",), reactive_orientation="as_delivered")
 
 
 @pytest.mark.parametrize("tol", [0.0, 0.04])
@@ -137,3 +139,21 @@ def test_metrics_report_coverage_and_tags():
     assert m.coverage.between(0, 1).all() and m.coverage.median() < 0.8  # daylight only
     for metric in ("nonconformance_frequency", "required_response_rate", "legacy_conformance_rate"):
         assert m[f"{metric}_verdict"].isin(["conformant", "non-conformant", "not assessable"]).all()
+
+
+def test_per_phase_sign_convention_flips_only_its_phase_type():
+    """reactive_orientation='per_phase' multiplies Q by SINGLE_PHASE_CONVENTION
+    for single-phase sites and THREE_PHASE_CONVENTION for three-phase sites."""
+    from oem_analysis.config import se_config as C
+    from oem_analysis.lib import se_contract as contract
+
+    con, raw, _ = _fake_con()
+    cfg = CFG.with_changes(reactive_orientation="per_phase")
+    q = contract.q_expr(cfg, "i")
+    got = con.execute(
+        f"SELECT i.site_alias, i.ts_aest, i.Q_kvar AS q_raw, {q} AS q_or, s.is_three_phase "
+        "FROM se_interval i JOIN se_site s USING (site_alias)"
+    ).df()
+    mult = got.is_three_phase.map({True: C.THREE_PHASE_CONVENTION, False: C.SINGLE_PHASE_CONVENTION})
+    ok = got.q_raw.notna()
+    assert (got.q_or[ok] == (got.q_raw * mult)[ok]).all() and got.q_or[~ok].isna().all()
