@@ -84,7 +84,11 @@ def _fake_con(seed=3, n_sites=5, days=3):
     return con, pd.concat(rows, ignore_index=True), pd.DataFrame(caps)
 
 
-CFG = se_params.CONFIG.with_changes(months=("2025-01",))
+# The scorer tests compare against the raw (unoriented) fake Q, so pin the
+# orientation; the per-phase sign convention has its own test below.
+CFG = se_params.CONFIG.with_changes(
+    months=("2025-01",), reactive_orientation="as_delivered"
+)
 
 
 @pytest.mark.parametrize("tol", [0.0, 0.04])
@@ -110,20 +114,58 @@ def test_zone_counts_match_shared_python(tol):
     pd.testing.assert_frame_equal(sql[cols].astype("int64"), py[cols].astype("int64"))
 
 
-def test_legacy_columns_equal_the_legacy_path():
+def test_site_day_path_equals_the_shared_zone_counts():
+    """voltvar_site_day (verdicts, breakdowns, joint, funnel) feeds the two
+    headline metrics: total_count = zone A + failing zone C (required response
+    rate denominator), Q failure buckets = its numerator, zone_a_count = the
+    assessability test, freq_fail_count = strict failures in any zone."""
     con, _, _ = _fake_con()
-    zc = SC.voltvar_zone_counts(con, CFG).set_index("site_alias").sort_index()
+    zc = (
+        SC.voltvar_zone_counts(con, CFG)
+        .groupby("site_alias")
+        .sum(numeric_only=True)
+        .sort_index()
+    )
     sd = (
         SC.voltvar_site_day(con, CFG)
         .groupby("site_alias")
         .sum(numeric_only=True)
         .sort_index()
     )
+    red = ("adverse", "inactive", "significant_shortfall")
     fails = sd[
         ["Q_adverse_count", "Q_inactive_count", "Q_significant_shortfall_count"]
     ].sum(axis=1)
-    assert (zc.n_legacy_total == sd.total_count).all()
-    assert (zc.n_legacy_fail == fails).all()
+    want = sum(zc[f"n_{z}_{c}"] for z in "AC" for c in red)
+    c_fail = sum(zc[f"n_C_{c}"] for c in red)
+    assert (zc.n_A + c_fail == sd.total_count).all()
+    assert (zc.n_A == sd.zone_a_count).all()
+    assert (want == fails).all()
+    strict = red + ("voltage_deadband_violation", "over_response")
+    freq = sum(zc.get(f"n_{z}_{c}", 0) for z in "ABCD" for c in strict)
+    assert (freq == sd.freq_fail_count).all()
+
+
+def test_legacy_path_is_still_available():
+    con, _, _ = _fake_con()
+    zc = (
+        SC.voltvar_zone_counts(con, CFG)
+        .groupby("site_alias")
+        .sum(numeric_only=True)
+        .sort_index()
+    )
+    sql = SC.legacy_voltvar_interval_sql(CFG, se_params.PARAMS)
+    leg = (
+        con.execute(
+            f"WITH s AS ({sql}) SELECT site_alias, sum(capability_assessable) AS n, "
+            "sum(CASE WHEN Q_adverse > 0 OR Q_inactive > 0 OR Q_significant_shortfall > 0 "
+            "THEN 1 ELSE 0 END) AS f FROM s GROUP BY 1 ORDER BY 1"
+        )
+        .df()
+        .set_index("site_alias")
+    )
+    assert (zc.n_legacy_total == leg.n).all()
+    assert (zc.n_legacy_fail == leg.f).all()
 
 
 def test_metrics_report_coverage_and_tags():
@@ -140,3 +182,23 @@ def test_metrics_report_coverage_and_tags():
             .isin(["conformant", "non-conformant", "not assessable"])
             .all()
         )
+
+
+def test_per_phase_sign_convention_flips_only_its_phase_type():
+    """reactive_orientation='per_phase' multiplies Q by SINGLE_PHASE_CONVENTION
+    for single-phase sites and THREE_PHASE_CONVENTION for three-phase sites."""
+    from oem_analysis.config import se_config as C
+    from oem_analysis.lib import se_contract as contract
+
+    con, raw, _ = _fake_con()
+    cfg = CFG.with_changes(reactive_orientation="per_phase")
+    q = contract.q_expr(cfg, "i")
+    got = con.execute(
+        f"SELECT i.site_alias, i.ts_aest, i.Q_kvar AS q_raw, {q} AS q_or, s.is_three_phase "
+        "FROM se_interval i JOIN se_site s USING (site_alias)"
+    ).df()
+    mult = got.is_three_phase.map(
+        {True: C.THREE_PHASE_CONVENTION, False: C.SINGLE_PHASE_CONVENTION}
+    )
+    ok = got.q_raw.notna()
+    assert (got.q_or[ok] == (got.q_raw * mult)[ok]).all() and got.q_or[~ok].isna().all()

@@ -129,7 +129,7 @@ def test_equal_count_all_phases_pass_signature_floor_stays_high(tmp_path: Path) 
 
 
 def test_equal_count_one_weak_phase_is_filtered_not_trusted(tmp_path: Path) -> None:
-    # This is the 810584444 pattern: install_phase_count == power_phase_count
+    # This is the observed real-meter pattern: install_phase_count == power_phase_count
     # (3 == 3), but only one phase actually looks like solar. The other two
     # must not be silently stamped as DER-connected just because the counts
     # matched.

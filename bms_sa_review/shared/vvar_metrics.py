@@ -5,10 +5,14 @@ Volt-VAr conformance metrics shared by every pipeline (pandas).
 Considering the zones:
 
 # Zones (P as fraction of S_rated; voltage boundaries are the curve's own):
-#   A  response required                    |  P >= 20%,  V < 220 or V > 240
-#   B  sufficient power, voltage deadband   |  P >= 20%,  220 <= V <= 240
+#   A  response required                    |  P >= 20%,  band excludes zero (*)
+#   B  sufficient power, no response required | P >= 20%, otherwise
 #   C  low power, voltage exposed           |  P <  20%,  V < 220 or V > 240   (incl. night)
 #   D  low power, voltage deadband          |  P <  20%,  220 <= V <= 240      (incl. night)
+#   (*) zone rule "band" (default): a response is required whatever the
+#       measurement errors (Q only: V > 241.2 or < 218.8 V; with V +/-2.3 V:
+#       V > 243.5 or < 216.5 V). Rule "voltage" (Stage 2 tables): V < 220 or
+#       V > 240. P is |P| - p_tol. See as4777_curves.vvar_zone.
 # Descriptive names in as4777_curves.ZONE_LABELS.
 
 Three selectable outputs:
@@ -77,8 +81,28 @@ def _check_tol(tol, name="tol"):
     return float(tol)
 
 
+def frequency_failure_categories(failure_definition, frequency_failure_definition=None):
+    """
+    Categories the non-conformance frequency counts: the union of the chosen
+    failure definition and CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"]
+    (default strict, so voltage deadband violations count). None = only the
+    chosen failure definition.
+    """
+    cats = list(failure_categories(failure_definition))
+    if frequency_failure_definition:
+        cats += [
+            c for c in failure_categories(frequency_failure_definition) if c not in cats
+        ]
+    return tuple(cats)
+
+
+#: Tolerance columns carried by scored frames and counts (v_tol may be absent
+#: in older caches and Stage 2 results).
+TOL_COLUMNS = ("tol", "p_tol_vvar", "v_tol", "zone_rule")
+
+
 def failure_categories(failure_definition):
-    """Categories counted as failures for 'reduced' or 'strict'."""
+    """Categories counted as failures for 'reduced', 'strict' or 'literal'."""
     try:
         cats = CONFORMANCE["FAILURE_DEFINITIONS"][failure_definition]
         unknown = set(cats) - set(VVAR_CATEGORIES)
@@ -233,6 +257,8 @@ def score_intervals(
     tol=CONFORMANCE["TOL_DEFAULT"],
     p_tol=CONFORMANCE["P_TOL_DEFAULT"],
     apply_p_tol_vvar=CONFORMANCE["APPLY_P_TOL_VVAR"],
+    v_tol=CONFORMANCE["V_TOL_DEFAULT"],
+    zone_rule=CONFORMANCE["ZONE_RULE"],
     key=None,
     with_legacy=True,
     with_milestone3=True,
@@ -245,6 +271,7 @@ def score_intervals(
     tol = _check_tol(tol)
     p_tol = _check_tol(p_tol, "p_tol")
     p_tol_vvar = p_tol if apply_p_tol_vvar else 0.0
+    v_tol = _check_tol(v_tol, "v_tol")
 
     out = df.copy()
     n_dup = 0
@@ -277,9 +304,11 @@ def score_intervals(
     zone = np.full(len(out), None, dtype=object)
     cat = np.full(len(out), None, dtype=object)
     if valid.any():
-        zone[valid] = vvar_zone(V[valid], P[valid], S[valid], p_tol_vvar)
+        zone[valid] = vvar_zone(
+            V[valid], P[valid], S[valid], p_tol_vvar, tol, v_tol, zone_rule
+        )
         cat[valid] = vvar_category(
-            Q[valid], V[valid], P[valid], S[valid], tol, p_tol_vvar
+            Q[valid], V[valid], P[valid], S[valid], tol, p_tol_vvar, v_tol
         )
     out["zone"] = zone
     out["category"] = cat
@@ -302,6 +331,8 @@ def score_intervals(
 
     out["tol"] = tol
     out["p_tol_vvar"] = p_tol_vvar
+    out["v_tol"] = v_tol
+    out["zone_rule"] = zone_rule
     out.attrs["n_duplicates_dropped"] = n_dup
     return out
 
@@ -323,7 +354,7 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
     Columns:
     n_rows, n_valid, n_missing_v, n_v_out_of_range, n_missing_p,
     n_missing_q, n_missing_rating, n_A..n_D, n_{zone}_{category},
-    n_days_A, n_legacy_total, n_legacy_fail, tol, p_tol_vvar.
+    n_days_A, n_legacy_total, n_legacy_fail, tol, p_tol_vvar, v_tol.
     """
     by = list(by)
     if day_col not in scored.columns:
@@ -331,7 +362,7 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
             f"zone_counts needs a local-day column ({day_col!r}) to count "
             "distinct zone A days; pass day_col= or add one."
         )
-    for col in ("tol", "p_tol_vvar"):
+    for col in [c for c in TOL_COLUMNS if c in scored.columns]:
         if scored[col].nunique() > 1:
             raise ValueError(f"scored frame mixes several {col} values")
 
@@ -383,21 +414,22 @@ def zone_counts(scored, by=("site_id", "month"), day_col="day"):
             .reindex(out.index, fill_value=0)
         )
 
-    out["tol"] = scored["tol"].iloc[0] if len(scored) else np.nan
-    out["p_tol_vvar"] = scored["p_tol_vvar"].iloc[0] if len(scored) else np.nan
+    for col in [c for c in TOL_COLUMNS if c in scored.columns]:
+        out[col] = scored[col].iloc[0] if len(scored) else np.nan
     return out.reset_index()
 
 
 def sum_counts(counts, by=("site_id",)):
     """Add zone_counts() rows up to coarser groups (e.g. site over all months)."""
     by = list(by)
-    for col in ("tol", "p_tol_vvar"):
+    tols = [c for c in TOL_COLUMNS if c in counts.columns]
+    for col in tols:
         if counts[col].nunique() > 1:
             raise ValueError(f"cannot add counts with different {col} values")
     num = [c for c in counts.columns if c.startswith("n_")]
     out = counts.groupby(by, dropna=False)[num].sum().reset_index()
-    out["tol"] = counts["tol"].iloc[0]
-    out["p_tol_vvar"] = counts["p_tol_vvar"].iloc[0]
+    for col in tols:
+        out[col] = counts[col].iloc[0]
     return out
 
 
@@ -465,9 +497,10 @@ def conformance_metrics(
     frequency_min_valid_intervals=CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"],
     legacy_min_intervals=CONFORMANCE["LEGACY_MIN_INTERVALS"],
     milestone3_threshold=CONFORMANCE["MILESTONE3_THRESHOLD"],
+    frequency_failure_definition=CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"],
 ):
     """
-    Add all three metrics, and one site tag per metric, to a zone_counts()
+    Add all the metrics, and one site tag per metric, to a zone_counts()
     table or to sum_counts() of one (e.g. whole-period site results).
 
     Tags: 'conformant' if the non-conforming share <= that metric's threshold,
@@ -475,19 +508,25 @@ def conformance_metrics(
     Column names per metric: METRIC_COLUMNS / metric_columns().
     """
     fails = failure_categories(failure_definition)
+    ffails = frequency_failure_categories(
+        failure_definition, frequency_failure_definition
+    )
     out = counts.copy()
     for z in ZONES:
         out[f"fail_{z}"] = out[[f"n_{z}_{c}" for c in fails]].sum(axis=1)
         out[f"pass_{z}"] = out[f"n_{z}"] - out[f"fail_{z}"]
+        # failures as counted by the non-conformance frequency
+        out[f"ffail_{z}"] = out[[f"n_{z}_{c}" for c in ffails]].sum(axis=1)
     n_valid = out["n_valid"]
 
     # 1. Non-conformance frequency, voltage exposure and decomposition
-    total_fail = sum(out[f"fail_{z}"] for z in ZONES)
+    #    (failure set: frequency_failure_categories, default strict)
+    total_fail = sum(out[f"ffail_{z}"] for z in ZONES)
     out["nonconformance_frequency"] = _div(total_fail, n_valid)
     out["voltage_exposure"] = _div(out["n_A"], n_valid)
-    out["zone_A_pass_rate"] = _div(out["pass_A"], out["n_A"])
+    out["zone_A_pass_rate"] = _div(out["n_A"] - out["ffail_A"], out["n_A"])
     for z in ZONES:
-        out[f"frequency_term_{z}"] = _div(out[f"fail_{z}"], n_valid)
+        out[f"frequency_term_{z}"] = _div(out[f"ffail_{z}"], n_valid)
     ok = (n_valid > 0) & (n_valid >= frequency_min_valid_intervals)
     out["nonconformance_frequency_assessable"] = ok
     out["nonconformance_frequency_verdict"] = _verdict(
@@ -537,6 +576,9 @@ def conformance_metrics(
         out["coverage"] = _div(n_valid, out["n_expected"])
 
     out["failure_definition"] = failure_definition
+    out["frequency_failure_definition"] = "+".join(
+        sorted({failure_definition, frequency_failure_definition or failure_definition})
+    )
     out["min_zone_a_intervals"] = min_zone_a_intervals
     out["min_zone_a_days"] = min_zone_a_days
     out["frequency_threshold"] = frequency_threshold

@@ -263,6 +263,29 @@ ACTIVE_POWER_SIGN = +1.0
 # ---------------------------------------------------------------------------
 REACTIVE_POWER_SIGN = +1.0
 
+# ---------------------------------------------------------------------------
+# REACTIVE SIGN CONVENTION PER PHASE TYPE  (applied at ANALYSIS time, 8 Dec 2026)
+# ---------------------------------------------------------------------------
+# The stored Q (above, as delivered) is multiplied by one of these before ANY
+# conformance, curtailment, adverse or site-explorer test, according to the
+# site's phase type (se_site.is_three_phase). Target: generator convention,
+# +Q = supplying, -Q = absorbing (AS/NZS 4777.2). No store rebuild needed.
+#
+#   SINGLE_PHASE_CONVENTION  multiplier for single-phase sites
+#   THREE_PHASE_CONVENTION   multiplier for three-phase sites
+#
+# Basis (Jan 2025, zone A = response required, 2,184,000 intervals):
+#   three-phase: median Q about -4% of rating, 98.5% of sites mostly absorbing
+#                -> already generator convention (+1.0)
+#   single-phase: median Q about +3% to +4% of rating, 91% of sites mostly
+#                injecting; the mirror image of three-phase, so the same
+#                behaviour reported with the opposite sign (-1.0)
+# Active only when SEAnalysisConfig.reactive_orientation = "per_phase" (the
+# default). "as_delivered" (+1 for all) and "flipped" (-1 for all) remain
+# available as sensitivities.
+SINGLE_PHASE_CONVENTION = +1.0
+THREE_PHASE_CONVENTION = +1.0
+
 #: Human-readable labels, printed by `manifest()` so the choice travels with every result.
 ACTIVE_POWER_SOURCE_CONVENTION = "generator (production magnitude, always >= 0)"
 REACTIVE_POWER_SOURCE_CONVENTION = (
@@ -411,6 +434,14 @@ def as4777():
     return AS4777
 
 
+def conformance():
+    """Return the conformance-metric options dict from the shared CICCADA config."""
+    bootstrap_sys_path()
+    from bms_sa_review.shared.ciccada_config import CONFORMANCE
+
+    return CONFORMANCE
+
+
 def describe_conventions():
     """
     The sign, unit and time conventions, as a DataFrame.
@@ -426,7 +457,15 @@ def describe_conventions():
             "213 as-delivered / 106 flipped / 1,271 neither",
         ),
         ("reactive power: source convention", REACTIVE_POWER_SOURCE_CONVENTION),
-        ("reactive power: sign applied", f"{REACTIVE_POWER_SIGN:+.0f} (no change)"),
+        (
+            "reactive power: sign applied at ingest",
+            f"{REACTIVE_POWER_SIGN:+.0f} (no change)",
+        ),
+        (
+            "reactive power: analysis sign per phase type",
+            f"single-phase {SINGLE_PHASE_CONVENTION:+.0f}, "
+            f"three-phase {THREE_PHASE_CONVENTION:+.0f} (reactive_orientation='per_phase')",
+        ),
         ("target convention", TARGET_CONVENTION),
         ("basis for the reactive sign", SIGN_CONVENTION_BASIS),
         ("active power units", "W -> kW"),

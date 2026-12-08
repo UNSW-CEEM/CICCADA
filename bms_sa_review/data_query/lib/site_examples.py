@@ -11,8 +11,8 @@ TAGS differ between methods (conformant on one, non-conformant on another) and
 sites whose failure shares differ a lot (e.g. 15% on one, 50% on another).
 Every share is a failure share (non-conforming share of counted intervals).
 
-Zones: A response required (P >= 20%, V < 220 or > 240 V); B sufficient power,
-voltage deadband (P >= 20%, 220-240 V); C low power, voltage exposed (P < 20%,
+Zones: A response required (P >= 20% and a response is required whatever the
+measurement errors); B sufficient power, no response required; C low power, voltage exposed (P < 20%,
 V < 220 or > 240 V); D low power, voltage deadband (P < 20%, 220-240 V).
 
 Nothing is written to disk unless the caller saves a figure. Figures show no
@@ -61,6 +61,19 @@ MIN_GAP = 0.25
 # ---------------------------------------------------------------------------
 # 1. One month, every site: counts and the three metrics
 # ---------------------------------------------------------------------------
+def _with_retries(fn, *args, attempts=4, **kwargs):
+    """Call fn, retrying on read errors (the local store mount is sometimes flaky)."""
+    for k in range(attempts):
+        try:
+            return fn(*args, **kwargs)
+        except (TypeError, ValueError, KeyError):
+            raise  # code errors: never retry
+        except Exception as exc:  # duckdb IO / buffer errors
+            if k == attempts - 1:
+                raise
+            print(f"  retry {k + 1}: {str(exc)[:80]}")
+
+
 def scan_month(
     month: str,
     tol: float | None = None,
@@ -84,6 +97,15 @@ def scan_month(
     from standard_plots.lib import sources as S
 
     tol = CONFORMANCE["TOL_DEFAULT"] if tol is None else tol
+    from shared.as4777_curves import default_vvar_tols
+
+    p_tol_vvar, v_tol = default_vvar_tols(
+        category_counts_options.get("p_tol_vvar"), category_counts_options.get("v_tol")
+    )
+    zone_rule = category_counts_options.get("zone_rule") or CONFORMANCE["ZONE_RULE"]
+    category_counts_options.update(
+        p_tol_vvar=p_tol_vvar, v_tol=v_tol, zone_rule=zone_rule
+    )
     cache = None
     if cache_dir is not None:
         tag = (
@@ -91,10 +113,8 @@ def scan_month(
             if site_ids is None
             else f"n{len(site_ids)}_{sum(map(int, site_ids)) % 100000}"
         )
-        cache = (
-            Path(cache_dir)
-            / f"site_examples_counts_{month}_tol{int(round(tol * 100))}_{tag}.parquet"
-        )
+        tols = f"tol{int(round(tol * 100))}_p{int(round(p_tol_vvar * 100))}_v{int(round(v_tol * 1000))}_{zone_rule}"
+        cache = Path(cache_dir) / f"site_examples_counts_{month}_{tols}_{tag}.parquet"
     counts = pd.read_parquet(cache) if cache is not None and cache.exists() else None
     if counts is not None and "n_m3_circle_pass" not in counts.columns:
         counts = None  # cache from an older version: rebuild
@@ -106,8 +126,12 @@ def scan_month(
         parts = [site_ids[i::n_parts] for i in range(n_parts)]
         counts = pd.concat(
             [
-                S.category_counts(
-                    month, tol=tol, site_ids=ids, **category_counts_options
+                _with_retries(
+                    S.category_counts,
+                    month,
+                    tol=tol,
+                    site_ids=ids,
+                    **category_counts_options,
                 )
                 for ids in parts
                 if ids
@@ -231,10 +255,13 @@ def site_month(site_id: int, month: str, tol: float | None = None):
 
 def pick_day(vv: pd.DataFrame, kind: str) -> str | None:
     """The AEST date that best shows `kind` (None if none qualifies)."""
+    from shared.ciccada_config import CONFORMANCE
     from shared.vvar_metrics import MILESTONE3_FAILURES, failure_categories
 
     v = vv[vv["valid"].astype(bool)].copy()
-    v["new_fail"] = v["category"].isin(failure_categories("reduced"))
+    v["new_fail"] = v["category"].isin(
+        failure_categories(CONFORMANCE["FAILURE_DEFINITION_DEFAULT"])
+    )
     v["m3_fail"] = v["milestone3_category"].isin(MILESTONE3_FAILURES)
     v["rr_fail"] = v["new_fail"] & v["zone"].isin(["A", "C"])
     g = v.groupby("date")

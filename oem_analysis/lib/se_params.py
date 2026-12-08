@@ -12,6 +12,7 @@ from oem_analysis.config import se_config as C
 __all__ = ["SEAnalysisConfig", "SEVoltVarParams", "CONFIG", "PARAMS", "describe"]
 
 _AS4777 = C.as4777()
+_CONF = C.conformance()
 
 #: Capacity bases available in this dataset. Nameplate is absent, so the tuple has
 #: one member -- but the axis is preserved so its absence is explicit.
@@ -22,7 +23,7 @@ _DAY_NIGHT = ("all", "day", "night")
 _PHASE_COHORTS = ("all", "single", "three")
 _DERATING_SELECTIONS = ("include", "exclude", "only")
 _ANOMALY_SELECTIONS = ("exclude", "include")
-_ORIENTATIONS = ("as_delivered", "flipped")
+_ORIENTATIONS = ("per_phase", "as_delivered", "flipped")
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,15 @@ class SEAnalysisConfig:
     #: nameplate; with none available this is re-anchored to s_99.
     tolerance_basis: str = "s_99"
     tolerance_fraction: float = _AS4777["TOL_FRAC"]
+    #: Volt-VAr active-power tolerance (fraction of the rating basis): the
+    #: Figure 2.1 capability is read at |P| - this. Same default as Solar
+    #: Analytics for now; OEM telemetry may justify a smaller value later.
+    p_tol_vvar_fraction: float = (
+        _CONF["P_TOL_DEFAULT"] if _CONF["APPLY_P_TOL_VVAR"] else 0.0
+    )
+    #: Volt-VAr voltage tolerance (fraction of 230 V). Same default as Solar
+    #: Analytics for now.
+    v_tol_fraction: float = _CONF["V_TOL_DEFAULT"]
 
     # --- measurement choices ----------------------------------------------
     #: Which phase voltage represents the site.
@@ -63,17 +73,15 @@ class SEAnalysisConfig:
     phase_cohort: str = "all"
 
     #: Reactive-power orientation applied at ANALYSIS time, on top of whatever the
-    #: store holds. A parameter rather than an ingest constant, so the unresolved
-    #: sign question can be swept in D15 without a 10-minute rebuild.
+    #: store holds (no rebuild needed):
     #:
-    #:   "as_delivered"  use the store as-is (OEM's own sign)
-    #:   "flipped"       negate it
-    #:
-    #: Default "as_delivered": the fleet test fits 213 sites this way against 106
-    #: flipped, and the three-phase cohort 86:1. It is NOT unanimous -- 106 sites
-    #: are misoriented under this default, which is exactly what se_adverse exists
-    #: to separate out. See se_config section 3.
-    reactive_orientation: str = "as_delivered"
+    #:   "per_phase"     DEFAULT. Multiply Q by the per-phase-type conventions in
+    #:                   config/se_config.py: SINGLE_PHASE_CONVENTION (-1.0) for
+    #:                   single-phase sites, THREE_PHASE_CONVENTION (+1.0) for
+    #:                   three-phase sites. See se_config section 3 for the basis.
+    #:   "as_delivered"  sensitivity: the store as-is for every site (+1)
+    #:   "flipped"       sensitivity: negated for every site (-1)
+    reactive_orientation: str = "per_phase"
 
     # --- cohort filters ---------------------------------------------------
     day_night: str = "all"
@@ -126,6 +134,10 @@ class SEAnalysisConfig:
             )
         if not 0.0 <= self.tolerance_fraction < 1.0:
             raise ValueError("tolerance_fraction must be in [0, 1)")
+        if not 0.0 <= self.p_tol_vvar_fraction <= 0.2:
+            raise ValueError("p_tol_vvar_fraction must be in [0, 0.2]")
+        if not 0.0 <= self.v_tol_fraction <= 0.05:
+            raise ValueError("v_tol_fraction must be in [0, 0.05]")
         if not 0.0 < self.site_nonconf_threshold <= 1.0:
             raise ValueError("site_nonconf_threshold must be in (0, 1]")
         if self.max_capacity_kva <= 0:

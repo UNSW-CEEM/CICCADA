@@ -11,7 +11,7 @@ Sign convention (generator convention, AS/NZS 4777.2 Fig 3.2):
 import math
 
 import numpy as np
-from shared.ciccada_config import AS4777
+from shared.ciccada_config import AS4777, CONFORMANCE
 
 # ---------------------------------------------------------------------------
 # Pull set-points once
@@ -20,6 +20,7 @@ _VV = AS4777["VVAR"]  # V1..V4, Q1, Q4
 _VW = AS4777["VW"]  # V1, V2, P2
 _TOL = AS4777["TOL_FRAC"]  # i.e. 0.04
 _QC = AS4777["QCAP"]  # From AS477.2.2020 Figure 2.1.
+_VNOM = CONFORMANCE["V_NOMINAL"]
 
 
 # ===========================================================================
@@ -120,6 +121,74 @@ def vw_max_p_sql(v_col, s_col, v1=_VW["V1"], v2=_VW["V2"], p2=_VW["P2"]):
             WHEN {v_col} <  {v2} THEN {s_col} + ({p2} * {s_col} - {s_col}) * ({v_col} - {v1}) / ({v2} - {v1})
             ELSE {p2} * {s_col}
         END""".strip()
+
+
+def default_vw_tols(p_tol=None, v_tol=None):
+    """(p_tol, v_tol) for Volt-Watt, filling None from ciccada_config
+    (P_TOL_DEFAULT; V_TOL_DEFAULT if APPLY_V_TOL_VWATT else 0)."""
+    if p_tol is None:
+        p_tol = CONFORMANCE["P_TOL_DEFAULT"]
+    if v_tol is None:
+        v_tol = (
+            CONFORMANCE["V_TOL_DEFAULT"] if CONFORMANCE["APPLY_V_TOL_VWATT"] else 0.0
+        )
+    return float(p_tol), float(v_tol)
+
+
+def vw_ceiling(v, s_rated, p_tol=None, v_tol=None):
+    """
+    Highest P accepted by Volt-Watt (vectorised): the curve at V - dv (the
+    most lenient voltage the inverter could have read, dv = v_tol * V_NOMINAL)
+    plus p_tol * S_rated. Tolerances default to ciccada_config.
+    """
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
+    v = _arr(v)
+    s = _arr(s_rated)
+    dv = round(v_tol * CONFORMANCE["V_NOMINAL"], 9)
+    vx = v - dv
+    v1, v2, p2 = _VW["V1"], _VW["V2"], _VW["P2"]
+    with np.errstate(invalid="ignore"):
+        frac = np.where(
+            vx <= v1,
+            1.0,
+            np.where(vx < v2, 1.0 + (p2 - 1.0) * (vx - v1) / (v2 - v1), p2),
+        )
+    return np.where(np.isnan(v), np.nan, (frac + p_tol) * s)
+
+
+def vw_exposed(v, s_rated, p_tol=None, v_tol=None, rule=None):
+    """
+    Volt-Watt exposure. rule 'band' (default, ciccada_config ZONE_RULE): the
+    ceiling with tolerances is below 100% of S_rated, i.e. P is limited
+    whatever the measurement errors (V > 255.65 V with P 4% and V 2.3 V;
+    V > 253.35 V with P tolerance only). rule 'voltage': V > 253 V.
+    """
+    rule = rule or CONFORMANCE["ZONE_RULE"]
+    v = _arr(v)
+    with np.errstate(invalid="ignore"):
+        if rule == "voltage":
+            return v > _VW["V1"]
+        if rule == "band":
+            return vw_ceiling(v, s_rated, p_tol, v_tol) < _arr(s_rated) * (1 - 1e-9)
+    raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
+
+
+def vw_ceiling_sql(v_col, s_col, p_tol=None, v_tol=None):
+    """SQL twin of vw_ceiling()."""
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
+    dv = round(v_tol * CONFORMANCE["V_NOMINAL"], 9)
+    vx = f"({v_col} - {dv})" if dv else v_col
+    return f"(({vw_max_p_sql(vx, s_col)}) + {p_tol} * {s_col})"
+
+
+def vw_exposed_sql(v_col, s_col, p_tol=None, v_tol=None, rule=None):
+    """SQL twin of vw_exposed() (boolean expression)."""
+    rule = rule or CONFORMANCE["ZONE_RULE"]
+    if rule == "voltage":
+        return f"({v_col} > {_VW['V1']})"
+    if rule == "band":
+        return f"({vw_ceiling_sql(v_col, s_col, p_tol, v_tol)} < {s_col} * (1 - 1e-9))"
+    raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
 
 
 # ===========================================================================
@@ -375,10 +444,14 @@ def q_impact_nearest_edge_sql(
 #   * Deadband 220-240 V: curve asks 0, Q must stay within +/-tol.
 #
 # Zones (P as fraction of S_rated; voltage boundaries are the curve's own):
-#   A  response required                    |  P >= 20%,  V < 220 or V > 240
-#   B  sufficient power, voltage deadband   |  P >= 20%,  220 <= V <= 240
+#   A  response required                    |  P >= 20%,  band excludes zero (*)
+#   B  sufficient power, no response required | P >= 20%, otherwise
 #   C  low power, voltage exposed           |  P <  20%,  V < 220 or V > 240   (incl. night)
 #   D  low power, voltage deadband          |  P <  20%,  220 <= V <= 240      (incl. night)
+#   (*) zone rule "band" (default): a response is required whatever the
+#       measurement errors (Q only: V > 241.2 or < 218.8 V; with V +/-2.3 V:
+#       V > 243.5 or < 216.5 V). Rule "voltage" (Stage 2 tables): V < 220 or
+#       V > 240. P is |P| - p_tol. See as4777_curves.vvar_zone.
 #
 # Everything below is vectorised (numpy): scalars or arrays both work.
 # Units follow `s_rated` (kW / kvar if s_rated is kW), generator convention.
@@ -388,7 +461,7 @@ ZONES = ("A", "B", "C", "D")
 # Descriptive names; use these in printed tables, plot legends and reports.
 ZONE_LABELS = {
     "A": "A - response required",
-    "B": "B - sufficient power, voltage deadband",
+    "B": "B - sufficient power, no response required",
     "C": "C - low power, voltage exposed",
     "D": "D - low power, voltage deadband",
 }
@@ -398,7 +471,7 @@ VVAR_CATEGORIES = (
     "adverse",  # wrong direction
     "inactive",  # ~no response
     "significant_shortfall",  # responded, well short of the band
-    "near_conformant",  # just short of the band (not a failure)
+    "near_conformant",  # just short of the band (a failure only under "literal")
     "over_response",  # beyond the curve + tol
     "voltage_deadband_violation",  # zones B/D: |Q| > tol
 )
@@ -467,46 +540,100 @@ def q_floor_mag(p, s_rated, p_tol=0.0):
     return mag
 
 
-def vvar_zone(v, p, s_rated, p_tol=0.0):
-    """Zone label 'A'/'B'/'C'/'D' (object array; None where V, P or S is missing)."""
+def vvar_zone(v, p, s_rated, p_tol=0.0, tol=None, v_tol=0.0, rule=None):
+    """
+    Zone label 'A'/'B'/'C'/'D' (object array; None where V, P or S is missing).
+
+    Sufficient power = |P| - p_tol*S >= 20% S. Then:
+      rule 'band' (default, needs tol): A (response required) only when the
+          accepted band (vvar_band with tol, p_tol, v_tol) EXCLUDES zero, i.e.
+          a response is required whatever the measurement errors; otherwise B.
+          With the Q tolerance only, A starts at 241.2 V / 218.8 V; with
+          V +/-2.3 V as well, at 243.5 V / 216.5 V (4% Q tolerance).
+      rule 'voltage' (or tol=None): A when the measured V is outside 220-240 V
+          (the Stage 2 tables and the binding-requirement labels use this).
+    Low power splits into C (measured V outside 220-240 V) and D (inside).
+    """
     v = _arr(v)
     s = _arr(s_rated)
     pe = _p_eff(p, s, p_tol)
+    rule = rule or CONFORMANCE["ZONE_RULE"]
     with np.errstate(invalid="ignore"):
         high = pe >= _QC["P_MIN"] * s
-        exposed = (v > _VV["V3"]) | (v < _VV["V2"])
+        exposed_v = (v > _VV["V3"]) | (v < _VV["V2"])
+        if rule == "band" and tol is not None:
+            q_min, q_max = vvar_band(v, p, s, tol, p_tol, v_tol)
+            eps = 1e-9 * s
+            required = (q_max < -eps) | (q_min > eps)
+        elif rule in ("band", "voltage"):
+            required = exposed_v
+        else:
+            raise ValueError(f"rule must be 'band' or 'voltage', got {rule!r}")
     zone = np.select(
-        [high & exposed, high & ~exposed, ~high & exposed], ["A", "B", "C"], "D"
+        [high & required, high & ~required, ~high & exposed_v],
+        ["A", "B", "C"],
+        "D",
     ).astype(object)
     zone[np.isnan(v) | np.isnan(pe) | np.isnan(s)] = None
     return zone
 
 
-def vvar_band(v, p, s_rated, tol=_TOL, p_tol=0.0):
+def default_vvar_tols(p_tol_vvar=None, v_tol=None):
+    """
+    (p_tol_vvar, v_tol) for Volt-VAr, filling None from ciccada_config:
+    p_tol_vvar = P_TOL_DEFAULT if APPLY_P_TOL_VVAR else 0; v_tol = V_TOL_DEFAULT.
+    """
+    if p_tol_vvar is None:
+        p_tol_vvar = (
+            CONFORMANCE["P_TOL_DEFAULT"] if CONFORMANCE["APPLY_P_TOL_VVAR"] else 0.0
+        )
+    if v_tol is None:
+        v_tol = CONFORMANCE["V_TOL_DEFAULT"]
+    return float(p_tol_vvar), float(v_tol)
+
+
+def _lower_edge(curve, floor, t):
+    """Lower band edge (signed) for a curve value; non-decreasing in curve."""
+    return np.where(curve > 0, np.minimum(curve, floor) - t, curve - t)
+
+
+def _upper_edge(curve, floor, t):
+    """Upper band edge (signed) for a curve value; non-decreasing in curve."""
+    return np.where(curve < 0, -np.minimum(-curve, floor) + t, curve + t)
+
+
+def vvar_band(v, p, s_rated, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """
     Accepted Q band (q_min, q_max) under the agreed rules.
 
         curve < 0 (absorbing, V > 240): [curve - t,  -min(|curve|, floor) + t]
         curve > 0 (supplying, V < 220): [min(curve, floor) - t,  curve + t]
         curve = 0 (deadband)          : [-t, +t]
-    with t = tol * S_rated and floor = q_floor_mag(P).
+    with t = tol * S_rated and floor = q_floor_mag(P - p_tol).
 
     Below 20% P floor = 0, which gives the low-power wide band
     [curve - t, +t] (absorbing side). Note: the Stage 2 builder's clamp gives
     curve + t (not +t) as the upper edge when |curve| < t at low power.
     This function follows the low-power rule (wrong direction only by more than t).
+
+    v_tol (fraction of V_NOMINAL): the voltage reading may be off by
+    dv = v_tol * V_NOMINAL. Both edges are non-decreasing in the (signed)
+    curve, and the curve is non-increasing in V, so the widest band over
+    [V - dv, V + dv] is
+        q_min = lower edge at curve(V + dv),  q_max = upper edge at curve(V - dv).
+    v_tol = 0 gives the band at the measured V.
     """
     s = _arr(s_rated)
-    curve = vvar_required_q_np(v, s)
+    v = _arr(v)
+    dv = round(float(v_tol) * _VNOM, 9)
     floor = q_floor_mag(p, s, p_tol)
     t = tol * s
-    req = np.minimum(np.abs(curve), floor)
-    q_min = np.where(curve > 0, req - t, curve - t)
-    q_max = np.where(curve < 0, -req + t, curve + t)
+    q_min = _lower_edge(vvar_required_q_np(v + dv, s), floor, t)
+    q_max = _upper_edge(vvar_required_q_np(v - dv, s), floor, t)
     return q_min, q_max
 
 
-def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
+def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, v_tol=0.0, eps=1e-9):
     """
     One category per interval (object array, None where any input is missing).
 
@@ -521,6 +648,8 @@ def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
           thr1 <= r <= thr2  -> 'inactive'
           thr2 <  r <  thr3  -> 'significant_shortfall'
           r >= thr3          -> 'near_conformant'
+    The category's direction (curve sign) is taken at the MEASURED V; the
+    band is widened by tol, p_tol and v_tol (see vvar_band).
     Where the band does not cross zero this is identical to the existing
     nearest-edge Q_impact buckets. It differs only where the band crosses zero
     (low power, 240-241.2 V at 4%), where the old Q_impact labels a wrong-
@@ -529,7 +658,7 @@ def vvar_category(q, v, p, s_rated, tol=_TOL, p_tol=0.0, eps=1e-9):
     q = _arr(q)
     s = _arr(s_rated)
     curve = vvar_required_q_np(v, s)
-    q_min, q_max = vvar_band(v, p, s, tol, p_tol)
+    q_min, q_max = vvar_band(v, p, s, tol, p_tol, v_tol)
     d = np.sign(curve)
     with np.errstate(invalid="ignore", divide="ignore"):
         in_band = (q >= q_min - eps) & (q <= q_max + eps)
@@ -619,29 +748,43 @@ def q_floor_mag_sql(p_col, s_col, p_tol=0.0):
         END""".strip()
 
 
-def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0):
-    """SQL twin of vvar_zone(): 'A'/'B'/'C'/'D', NULL if V, P or S missing."""
+def vvar_zone_sql(v_col, p_col, s_col, p_tol=0.0, q_min=None, q_max=None):
+    """
+    SQL twin of vvar_zone(): 'A'/'B'/'C'/'D', NULL if V, P or S missing.
+    With q_min/q_max (band SQL expressions) this is rule 'band' (A only when
+    the band excludes zero); without them, rule 'voltage'.
+    """
     pe = _p_eff_sql(p_col, s_col, p_tol)
     high = f"{pe} >= {_QC['P_MIN']} * {s_col}"
     exposed = f"({v_col} > {_VV['V3']} OR {v_col} < {_VV['V2']})"
+    if q_min is not None and q_max is not None:
+        eps = f"1e-9 * {s_col}"
+        required = f"(({q_max}) < -{eps} OR ({q_min}) > {eps})"
+    else:
+        required = exposed
     return f"""
         CASE
             WHEN {v_col} IS NULL OR {p_col} IS NULL OR {s_col} IS NULL THEN NULL
-            WHEN {high} AND {exposed} THEN 'A'
+            WHEN {high} AND {required} THEN 'A'
             WHEN {high} THEN 'B'
             WHEN {exposed} THEN 'C'
             ELSE 'D'
         END""".strip()
 
 
-def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0):
+def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0, v_tol=0.0):
     """SQL twin of vvar_band(): returns (q_min_sql, q_max_sql)."""
-    curve = f"({vvar_required_q_sql(v_col, s_col)})"
+    dv = round(float(v_tol) * _VNOM, 9)
+    v_hi = f"({v_col} + {dv})" if dv else v_col
+    v_lo = f"({v_col} - {dv})" if dv else v_col
+    c_hi = f"({vvar_required_q_sql(v_hi, s_col)})"  # curve at V + dv
+    c_lo = f"({vvar_required_q_sql(v_lo, s_col)})"  # curve at V - dv
     floor = f"({q_floor_mag_sql(p_col, s_col, p_tol)})"
     t = f"{tol} * {s_col}"
-    req = f"least(abs({curve}), {floor})"
-    q_min = f"CASE WHEN {curve} > 0 THEN {req} - {t} ELSE {curve} - {t} END"
-    q_max = f"CASE WHEN {curve} < 0 THEN -{req} + {t} ELSE {curve} + {t} END"
+    q_min = (
+        f"CASE WHEN {c_hi} > 0 THEN least({c_hi}, {floor}) - {t} ELSE {c_hi} - {t} END"
+    )
+    q_max = f"CASE WHEN {c_lo} < 0 THEN -least(-{c_lo}, {floor}) + {t} ELSE {c_lo} + {t} END"
     return q_min, q_max
 
 

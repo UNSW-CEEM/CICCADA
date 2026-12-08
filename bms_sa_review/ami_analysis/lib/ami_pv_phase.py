@@ -59,7 +59,7 @@ def infer_pv_sign_convention(
     at a forced-inclusion site to catch that, so a wrong-but-confident vote
     goes in. On this project's own fleet this flipped the fleet-wide sign
     away from the direction a real, visually-confirmed PV circuit
-    (site 13683586, circuit 448410) actually shows, which then caused
+    (a validation site and circuit) actually shows, which then caused
     `derive_circuit_pv_mapping(..., pv_sign=...)` to select a non-PV
     circuit at that site with HIGH confidence -- worse than the original
     unsigned ambiguity it was meant to fix. The failure mode moved from the
@@ -116,7 +116,7 @@ def score_circuits_by_solar_shape(
       - An UNSIGNED two-point delta can't tell a real midday PV bump apart
         from an oppositely-shaped night-heavy load with similar magnitude
         -- the two can land as a near-tied "ambiguous" pair purely by
-        coincidence (this is what drove site 13683586's original "low"
+        coincidence (this is what drove a validation site's original "low"
         confidence result).
       - A single fleet-wide SIGN, voted on from other sites
         (`infer_pv_sign_convention`), does not fix that: it is
@@ -124,7 +124,7 @@ def score_circuits_by_solar_shape(
         "forced inclusion, therefore unambiguous" site can itself have a
         dominant non-PV daytime load. On this project's fleet that vote
         came out backwards and caused a NON-PV circuit to be selected with
-        HIGH confidence at site 13683586 -- worse than doing nothing.
+        HIGH confidence at a validation site -- worse than doing nothing.
 
     Scoring each circuit's shape against a fixed, external, physically
     motivated reference curve uses no other circuit's or site's data at
@@ -140,8 +140,8 @@ def score_circuits_by_solar_shape(
     records which direction gave the higher correlation, per circuit --
     no fleet-wide assumption needed.
 
-    Verified against site 13683586's real data: `|corr|` = 0.96 for
-    circuit 448410 (the real, visually-confirmed PV circuit) vs. 0.30-0.39
+    Verified against a validation site's real data: `|corr|` = 0.96 for
+    the real, visually-confirmed PV circuit vs. 0.30-0.39
     for its two load circuits -- not a near-tie the way the raw two-point
     delta was.
 

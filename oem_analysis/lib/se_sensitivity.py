@@ -29,7 +29,9 @@ __all__ = [
 #: The standard axes. Each entry maps a label to the config changes it applies.
 DEFAULT_SWEEPS: dict[str, dict] = {
     "baseline": {},
-    "reactive sign: flipped": {"reactive_orientation": "flipped"},
+    # baseline = "per_phase" (single-phase -1, three-phase +1; config/se_config.py)
+    "reactive sign: as delivered (all +1)": {"reactive_orientation": "as_delivered"},
+    "reactive sign: flipped (all -1)": {"reactive_orientation": "flipped"},
     "voltage: max of phases": {"voltage_aggregation": "max"},
     "capacity basis: s_95": {
         "rating_basis": "s_95",
@@ -41,8 +43,19 @@ DEFAULT_SWEEPS: dict[str, dict] = {
         "empirical_limit_basis": "s_max",
         "tolerance_basis": "s_max",
     },
-    "tolerance: 2%": {"tolerance_fraction": 0.02},
-    "tolerance: 6%": {"tolerance_fraction": 0.06},
+    "Q tolerance: 2%": {"tolerance_fraction": 0.02},
+    "Q tolerance: 6%": {"tolerance_fraction": 0.06},
+    "Q tolerance only (P and V off)": {
+        "p_tol_vvar_fraction": 0.0,
+        "v_tol_fraction": 0.0,
+    },
+    "V tolerance off": {"v_tol_fraction": 0.0},
+    "P tolerance off": {"p_tol_vvar_fraction": 0.0},
+    "OEM tolerances halved (Q 2%, P 2%, V 0.5%)": {
+        "tolerance_fraction": 0.02,
+        "p_tol_vvar_fraction": 0.02,
+        "v_tol_fraction": 0.005,
+    },
     "include night-anomaly sites": {"night_anomaly_selection": "include"},
     "exclude derating intervals": {"derating_selection": "exclude"},
     "sites with >= 300 days": {"min_days_observed": 300},
@@ -81,7 +94,10 @@ def sweep_conformance(
         site_day = cf.voltvar_site_day(con, cfg, params)
         summary = cf.voltvar_summary(site_day, by_cohort=False).iloc[0]
         verdicts = cf.voltvar_site_verdicts(site_day, cfg)
-        assessable = verdicts.assessable > 0
+        # Only assessable sites count (a "not assessable" site is neither
+        # conformant nor non-conformant). Both headline metrics.
+        rr_ok = verdicts.verdict != "not assessable"
+        fq_ok = verdicts.frequency_verdict != "not assessable"
         rows.append(
             {
                 "scenario": label,
@@ -92,16 +108,25 @@ def sweep_conformance(
                 "reduced_nonconf_pct": round(summary.reduced_nonconf_pct, 2),
                 "Q_adverse_pct": summary.Q_adverse_pct,
                 "Q_significant_shortfall_pct": summary.Q_significant_shortfall_pct,
+                "n_sites_assessable": int(rr_ok.sum()),
+                # required response rate (headline 1)
                 "pct_sites_conformant": round(
-                    100 * (verdicts.loc[assessable, "verdict"] == "conformant").mean(),
+                    100 * (verdicts.loc[rr_ok, "verdict"] == "conformant").mean(), 2
+                ),
+                # non-conformance frequency (headline 2)
+                "frequency_fail_pct": round(summary.frequency_fail_pct_of_valid, 3),
+                "pct_sites_conformant_frequency": round(
+                    100
+                    * (verdicts.loc[fq_ok, "frequency_verdict"] == "conformant").mean(),
                     2,
                 ),
             }
         )
         if verbose:
             print(
-                f"  {label:<34} reduced NC {rows[-1]['reduced_nonconf_pct']:>6.2f}%  "
-                f"sites conformant {rows[-1]['pct_sites_conformant']:>6.2f}%",
+                f"  {label:<34} required response: sites conformant "
+                f"{rows[-1]['pct_sites_conformant']:>6.2f}%  | frequency: "
+                f"{rows[-1]['pct_sites_conformant_frequency']:>6.2f}%",
                 flush=True,
             )
     return pd.DataFrame(rows)
@@ -220,69 +245,61 @@ def sweep_min_intervals(
     mode: str = "voltwatt",
     config=None,
     minimums=MIN_INTERVAL_SWEEP,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
     How much does the site conformance rate depend on the minimum-interval rule?
 
     A site with one assessable interval can only score 0% or 100%, so the 10%
-    rule has no meaning there -- the verdict is decided by a single reading. This
-    sweeps the threshold and reports what the fleet rate does.
+    rule has no meaning there. This sweeps the minimum and reports what the
+    fleet rate does. The agreed minimums are 10 zone A / response-required
+    intervals for the required response rate and 288 valid intervals for the
+    frequency; this curve shows how much they matter.
 
-    Neither Hossein's original nor ``bms_sa_review`` applies a minimum: the
-    original has no count filter anywhere for Volt-Watt (the only ``total_count >
-    5`` in that repository is in ``sustained_operation.ipynb``, a different
-    analysis), and the review sets ``min_site_intervals = 1`` while providing
-    ``minimum_interval_sensitivity`` and plotting it. So the defensible position
-    is not a chosen threshold -- it is this curve, reported.
+    The minimum is applied to the count the metric's own rule uses
+    (``min_count`` from ``se_conformance.headline_verdicts``): zone A for
+    Volt-VAr, intervals with the estimate above the ceiling for Volt-Watt,
+    valid intervals for the frequency. The 10% rule is then applied to the
+    fraction directly, so the sweep is not capped by the built-in minimum.
 
-    ``pct_dropped_conformant`` is the column that shows the DIRECTION of the bias.
-    If the sites being removed were mostly conformant, raising the minimum pushes
-    the rate DOWN, and a lower headline is an artefact of the filter rather than
-    worse behaviour. If they were mostly non-conformant, the reverse.
+    ``pct_dropped_conformant`` shows the DIRECTION of the bias: if the sites
+    removed were mostly conformant, raising the minimum pushes the rate down.
 
-    ``mode`` selects the denominator: ``"voltwatt"`` uses voltage-exposed
-    intervals, ``"voltvar"`` capability-assessable ones.
+    mode: ``"voltvar"`` (voltvar_site_day), ``"voltwatt"`` (voltwatt_ghi_site_day,
+    headline) or ``"voltwatt_max_output"`` (voltwatt_site_day, comparison; a
+    basic frame passed with mode="voltwatt" falls back to this).
     """
     from oem_analysis.lib import se_conformance as cf
 
     config = (config or se_params.CONFIG).validate()
-    if mode not in ("voltwatt", "voltvar"):
-        raise ValueError(f"mode must be 'voltwatt' or 'voltvar', got {mode!r}")
+    if mode == "voltwatt" and not cf.is_voltwatt_ghi_frame(site_day):
+        mode = "voltwatt_max_output"
+    h = cf.headline_verdicts(site_day, mode, metric, config)
+    h["cohort"] = h.is_three_phase.map({True: "three-phase", False: "single-phase"})
+    h["conf"] = h.fraction <= config.site_nonconf_threshold
+    denom_label = h.denominator_label.iloc[0] if len(h) else ""
 
-    if mode == "voltwatt":
-        verdicts = cf.voltwatt_site_verdicts(site_day, config)
-        count_col, denom_label = "exposed", "voltage-exposed intervals (V > 253 V)"
-    else:
-        verdicts = cf.voltvar_site_verdicts(site_day, config)
-        count_col, denom_label = "assessable", "capability-assessable intervals"
-
-    verdicts = verdicts.copy()
-    verdicts["cohort"] = verdicts.is_three_phase.map(
-        {True: "three-phase", False: "single-phase"}
-    )
     # Only sites with something to assess can move under this rule.
-    tested = verdicts[verdicts[count_col].fillna(0) > 0]
+    tested = h[(h.min_count.fillna(0) > 0) & (h.denominator.fillna(0) > 0)]
     n_tested = len(tested)
 
     rows = []
     for m in minimums:
-        kept = tested[tested[count_col] >= m]
-        dropped = tested[tested[count_col] < m]
-        n_conf = int((kept.verdict == "conformant").sum())
+        kept = tested[tested.min_count >= m]
+        dropped = tested[tested.min_count < m]
+        n_conf = int(kept.conf.sum())
         rows.append(
             {
                 "min_intervals": m,
+                "metric": h.metric.iloc[0] if len(h) else metric,
                 "denominator": denom_label,
                 "n_sites": len(kept),
                 "n_dropped": len(dropped),
                 "pct_sites_dropped": _pct(len(dropped), n_tested),
                 "pct_conformant": _pct(n_conf, len(kept)),
                 "pct_nonconformant": _pct(len(kept) - n_conf, len(kept)),
-                # Which way does the filter push the headline?
-                "pct_dropped_conformant": _pct(
-                    (dropped.verdict == "conformant").sum(), len(dropped)
-                ),
-                "median_nonconf_frac": round(float(kept.nonconf_fraction.median()), 4)
+                "pct_dropped_conformant": _pct(int(dropped.conf.sum()), len(dropped)),
+                "median_nonconf_frac": round(float(kept.fraction.median()), 4)
                 if len(kept)
                 else float("nan"),
             }
@@ -291,26 +308,26 @@ def sweep_min_intervals(
 
 
 def min_interval_exposure_profile(
-    site_day: pd.DataFrame, mode: str = "voltwatt", config=None
+    site_day: pd.DataFrame,
+    mode: str = "voltwatt",
+    config=None,
+    metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
-    How thin is the evidence, site by site? The distribution behind the sweep.
-
-    Also reports how many NON-CONFORMANT verdicts rest on very few intervals,
-    which is the specific worry -- a site called non-conformant on one reading.
+    How thin is the evidence, site by site? The distribution behind the sweep,
+    on the metric's minimum count (see ``sweep_min_intervals``). Also reports
+    how many NON-CONFORMANT sites (fraction above 10%) rest on very few
+    intervals.
     """
     from oem_analysis.lib import se_conformance as cf
 
     config = (config or se_params.CONFIG).validate()
-    verdicts = (
-        cf.voltwatt_site_verdicts(site_day, config)
-        if mode == "voltwatt"
-        else cf.voltvar_site_verdicts(site_day, config)
-    )
-    count_col = "exposed" if mode == "voltwatt" else "assessable"
-
-    tested = verdicts[verdicts[count_col].fillna(0) > 0]
-    nonconf = tested[tested.verdict == "non-conformant"]
+    if mode == "voltwatt" and not cf.is_voltwatt_ghi_frame(site_day):
+        mode = "voltwatt_max_output"
+    h = cf.headline_verdicts(site_day, mode, metric, config)
+    count_col = "min_count"
+    tested = h[(h.min_count.fillna(0) > 0) & (h.denominator.fillna(0) > 0)]
+    nonconf = tested[tested.fraction > config.site_nonconf_threshold]
 
     rows = []
     for threshold in (1, 2, 3, 5, 10, 20, 50, 100):
@@ -326,8 +343,8 @@ def min_interval_exposure_profile(
             }
         )
     print(
-        f"{len(tested):,} sites with >= 1 {count_col} interval | "
+        f"{len(tested):,} sites with >= 1 counted interval ({h.denominator_label.iloc[0] if len(h) else ''}) | "
         f"median {tested[count_col].median():,.0f} | "
-        f"{len(nonconf):,} non-conformant"
+        f"{len(nonconf):,} above 10%"
     )
     return pd.DataFrame(rows)

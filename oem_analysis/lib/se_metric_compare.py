@@ -84,10 +84,10 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str) -> pd.DataFrame:
         "same: " + ta.astype(str),
         f"{SHORT[a]} " + ta.astype(str) + f" -> {SHORT[b]} " + tb.astype(str),
     )
-    fails = m[[f"fail_{z}" for z in ZONES]]
+    fails = m[[f"ffail_{z}" for z in ZONES]]  # all failures (frequency set)
     tot = fails.sum(axis=1).replace(0, np.nan)
     for z in ZONES:
-        m[f"failures_in_zone_{z}_%"] = (100 * m[f"fail_{z}"] / tot).round(1)
+        m[f"failures_in_zone_{z}_%"] = (100 * m[f"ffail_{z}"] / tot).round(1)
     keep = [
         "site_alias",
         "state",

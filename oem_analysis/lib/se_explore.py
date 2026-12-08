@@ -302,7 +302,7 @@ def site_voltvar_curve(
 
 
 #: Per-interval category, in the order used for tables and the heatmap.
-#: The five Q_impact buckets only fire when Q is OUTSIDE the permitted band, so two
+#: The Q buckets (se_conformance.Q_CATEGORIES) only fire when Q is OUTSIDE the permitted band, so two
 #: more states are needed to account for every interval:
 #:   not_assessable  -- |P| < 0.2 x s_99; the standard sets no requirement
 #:   within_band     -- assessable and inside the band; this is conformance
@@ -314,6 +314,7 @@ INTERVAL_CATEGORIES = (
     "Q_significant_shortfall",
     "Q_near_conformant",
     "Q_major_surplus",
+    "Q_deadband_violation",
 )
 
 
@@ -327,6 +328,7 @@ def _category_expr() -> str:
             "Q_significant_shortfall",
             "Q_near_conformant",
             "Q_major_surplus",
+            "Q_deadband_violation",
         )
     )
     return (
@@ -369,7 +371,8 @@ def site_interval_categories(
                (capability_assessable = 1)          AS assessable,
                {_category_expr()}                   AS category,
                round(greatest(Q_adverse, Q_inactive, Q_significant_shortfall,
-                              Q_near_conformant, Q_major_surplus), 4)
+                              Q_near_conformant, Q_major_surplus,
+                              Q_deadband_violation), 4)
                                                     AS dist_to_band_kvar,
                derating_active
         FROM scored
@@ -412,8 +415,18 @@ def site_voltwatt_day(con, site_alias: str, day: str, config=None) -> pd.DataFra
     rating = contract.capacity_column(config.rating_basis)
     v = contract.voltage_sql(config.voltage_aggregation, "i")
     v_scored = "round(V, 6)"
-    max_p = cf.vw_max_p_sql(v_scored, "rating_kva")
-    tol = cf.tol_kw_sql("rating_kva", config.tolerance_fraction)
+    from bms_sa_review.shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    # Conformance: agreed rules (curve at V - V tol, + P tol; exposed when that
+    # ceiling is below 100%). Curtailment: measured V, every interval > 253 V,
+    # limit = curve at the measured V + P tol.
+    ceiling = vw_ceiling_sql(
+        v_scored, "rating_kva", config.tolerance_fraction, config.v_tol_fraction
+    )
+    conf_exposed = vw_exposed_sql(
+        v_scored, "rating_kva", config.tolerance_fraction, config.v_tol_fraction
+    )
+    curt_limit = vw_ceiling_sql(v_scored, "rating_kva", config.tolerance_fraction, 0.0)
 
     have_cf = C.store_path("se_uncurtailedpv").exists()
     if have_cf:
@@ -440,14 +453,15 @@ def site_voltwatt_day(con, site_alias: str, day: str, config=None) -> pd.DataFra
               AND CAST(i.ts_aest AS DATE) = DATE '{day}'
         ),
         ceil AS (
-            SELECT *, ({max_p}) + {tol} AS P_ceiling_kW FROM base
+            SELECT *, {ceiling} AS P_ceiling_kW, {curt_limit} AS P_curtailment_limit_kW
+            FROM base
         )
         SELECT *,
-               ({v_scored} > {_A['VW']['V1']})                       AS exposed,
-               ({v_scored} > {_A['VW']['V1']} AND P_kW > P_ceiling_kW) AS nonconformant,
+               {conf_exposed}                                        AS exposed,
+               ({conf_exposed} AND P_kW > P_ceiling_kW)              AS nonconformant,
                ({v_scored} > {_A['VW']['V1']}
-                 AND P_kW <= P_ceiling_kW
-                 AND uncurtailed_P > P_ceiling_kW)                   AS curtailed
+                 AND P_kW <= P_curtailment_limit_kW
+                 AND uncurtailed_P > P_curtailment_limit_kW)         AS curtailed
         FROM ceil
         ORDER BY ts_aest
         """
@@ -576,7 +590,10 @@ def plot_voltwatt_day(frame, site_alias: str, day: str, config=None, figsize=(13
         color="#1a1a1a",
         lw=1.7,
         zorder=5,
-        label=f"Volt-Watt ceiling (+{config.tolerance_fraction:.0%} tol)",
+        label=(
+            f"Volt-Watt ceiling (curve at V − {config.v_tol_fraction * 230:.1f} V, "
+            f"+{config.tolerance_fraction:.0%} P tol)"
+        ),
     )
     ax.plot(t, d.P_kW, color=C_P, lw=1.7, zorder=4, label="Measured P")
     ax.set_ylabel("Power (kW)")
@@ -617,16 +634,18 @@ CATEGORY_COLORS = {
     "Q_inactive": "#c62828",
     "Q_adverse": "#7f1d1d",
     "Q_major_surplus": "#6a1b9a",
+    "Q_deadband_violation": "#ad1457",
     "not_assessable": "#9e9e9e",
 }
 CATEGORY_LABELS = {
     "within_band": "Conforming (inside the band)",
-    "Q_near_conformant": "Near-conformant (90-110% of required)",
-    "Q_significant_shortfall": "Significant shortfall (10-90%)",
+    "Q_near_conformant": "Near-conformant (90% or more of the lower band edge)",
+    "Q_significant_shortfall": "Significant shortfall (10-90% of the lower band edge)",
     "Q_inactive": "Inactive (no response)",
     "Q_adverse": "Adverse (wrong direction)",
-    "Q_major_surplus": "Major surplus (>110%)",
-    "not_assessable": "Not assessable (|P| < 20% of s_99)",
+    "Q_major_surplus": "Over-response (beyond the upper band edge)",
+    "Q_deadband_violation": "Deadband violation (no response required, |Q| > tolerance)",
+    "not_assessable": "Not assessable (|P| - 4% < 20% of s_99)",
 }
 #: Draw order: the big conforming cloud first, so the rare failures land on top
 #: instead of being buried under it.
@@ -635,6 +654,7 @@ CATEGORY_ORDER = (
     "within_band",
     "Q_near_conformant",
     "Q_major_surplus",
+    "Q_deadband_violation",
     "Q_significant_shortfall",
     "Q_inactive",
     "Q_adverse",

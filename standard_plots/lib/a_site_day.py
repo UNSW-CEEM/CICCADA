@@ -205,7 +205,7 @@ METRIC_LABELS = {
 #: What each metric leaves out (shaded "not counted" in the Q panel).
 NOT_COUNTED_REASON = {
     "nonconformance_frequency": None,
-    "required_response_rate": "voltage deadband (zones B, D) and low-power passes (zone C)",
+    "required_response_rate": "no response required (B, D), low-power passes (C)",
     "legacy_conformance_rate": "low power, P < 20% (zones C, D)",
     "milestone3_conformance_rate": None,
 }
@@ -213,6 +213,47 @@ NOT_COUNTED_REASON = {
 BAND_NOTE = {
     "milestone3_conformance_rate": "Fig. 2.1 at measured P; circle above 80% P",
 }
+
+
+def _vw_ceiling_label():
+    """Legend text for the Volt-Watt ceiling, naming the tolerances it includes."""
+    from shared.as4777_curves import default_vw_tols
+
+    p_tol, v_tol = default_vw_tols()
+    parts = [f"+ {p_tol * 100:.0f}% P tol."]
+    if v_tol:
+        parts.insert(0, f"curve at V − {v_tol * CONFORMANCE['V_NOMINAL']:.1f} V")
+    else:
+        parts.insert(0, "curve")
+    return "Permitted: P ≤ ceiling (" + " ".join(parts) + ")"
+
+
+def _tol_text(vv):
+    """'tol Q ±4%, P ±4%, V ±2.3 V' from the assessment's attrs."""
+    parts = [f"Q ±{100 * vv.attrs['tol']:.0f}%"]
+    if vv.attrs.get("p_tol_vvar"):
+        parts.append(f"P ±{100 * vv.attrs['p_tol_vvar']:.0f}%")
+    if vv.attrs.get("v_tol"):
+        parts.append(f"V ±{vv.attrs['v_tol'] * CONFORMANCE['V_NOMINAL']:.1f} V")
+    return "tol " + ", ".join(parts)
+
+
+def _band_label(tol, metric, vv=None):
+    """Legend text for the accepted band, naming the tolerances it includes."""
+    if metric == "milestone3_conformance_rate":
+        return f"Accepted band (curve ±{tol*100:.0f}%; {BAND_NOTE[metric]})"
+    tols = [f"Q ±{tol*100:.0f}%"]
+    if vv is not None:
+        p_tol = vv.attrs.get("p_tol_vvar", 0.0)
+        v_tol = vv.attrs.get("v_tol", 0.0)
+        if p_tol:
+            tols.append(f"P ±{p_tol*100:.0f}%")
+        if v_tol:
+            tols.append(f"V ±{v_tol*CONFORMANCE['V_NOMINAL']:.1f} V")
+    return (
+        f"Accepted band ({', '.join(tols)}; Fig. 2.1 at measured P, "
+        "no relaxation above 80% P; wide band below 20% P)"
+    )
 
 
 def _options(metric=None, tol=None, failure_definition=None):
@@ -260,7 +301,14 @@ def assess_voltvar(
     if metric == "milestone3_conformance_rate":
         q_lo, q_hi = milestone3_band(sc.V, sc.P_kW, S, tol=tol)
     else:
-        q_lo, q_hi = vvar_band(sc.V, sc.P_kW, S, tol=tol)
+        q_lo, q_hi = vvar_band(
+            sc.V,
+            sc.P_kW,
+            S,
+            tol=tol,
+            p_tol=sc["p_tol_vvar"].iloc[0],
+            v_tol=sc["v_tol"].iloc[0],
+        )
     a = pd.DataFrame(index=day.t)
     a["q_req"] = vvar_required_q_np(sc.V, S) / S * 100
     a["q_min_final"] = q_lo / S * 100
@@ -280,7 +328,14 @@ def assess_voltvar(
     valid = a.valid.to_numpy(bool)
     zone = a.zone.to_numpy(object)
     if metric == "nonconformance_frequency":
-        counted, fail = valid, new_fail
+        from shared.vvar_metrics import frequency_failure_categories
+
+        counted = valid
+        fail = a.category.isin(
+            frequency_failure_categories(
+                fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"]
+            )
+        ).to_numpy()
     elif metric == "required_response_rate":
         counted = valid & ((zone == "A") | ((zone == "C") & new_fail))
         fail = new_fail
@@ -300,6 +355,8 @@ def assess_voltvar(
     a.attrs.update(
         metric=metric,
         tol=tol,
+        p_tol_vvar=float(sc["p_tol_vvar"].iloc[0]),
+        v_tol=float(sc["v_tol"].iloc[0]),
         failure_definition=fdef,
         metrics=conformance_metrics(counts, failure_definition=fdef).iloc[0],
     )
@@ -312,11 +369,11 @@ def metric_summary(vv: pd.DataFrame) -> str:
     pct = lambda x: "–" if pd.isna(x) else f"{100 * x:.1f}%"
     # Every metric is reported the same way: the share of counted intervals that FAIL.
     if metric == "nonconformance_frequency":
-        fails = int(sum(m[f"fail_{z}"] for z in ZONES))
+        fails = int(sum(m[f"ffail_{z}"] for z in ZONES))
         line = (
             f"{METRIC_LABELS[metric]}: {pct(m.nonconformance_frequency)} fail "
             f"({fails} of {int(m.n_valid)} valid intervals; by zone "
-            + "  ".join(f"{z} {int(m[f'fail_{z}'])}" for z in ZONES)
+            + "  ".join(f"{z} {int(m[f'ffail_{z}'])}" for z in ZONES)
             + ")"
         )
     elif metric == "required_response_rate":
@@ -346,7 +403,7 @@ def metric_summary(vv: pd.DataFrame) -> str:
     verdict = m[metric_columns(metric)["verdict"]]
     line2 = (
         f"site tag (10% rule): {verdict}  ·  voltage exposure {pct(m.voltage_exposure)} "
-        f"(zone A {int(m.n_A)} of {int(m.n_valid)})  ·  tol ±{100 * vv.attrs['tol']:.0f}%  ·  "
+        f"(zone A {int(m.n_A)} of {int(m.n_valid)})  ·  {_tol_text(vv)}  ·  "
         + (
             "failures: legacy (adverse + inactive + significant shortfall)"
             if metric == "legacy_conformance_rate"
@@ -360,7 +417,8 @@ def metric_summary(vv: pd.DataFrame) -> str:
 
 def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
     """
-    Volt-Watt curve, ceiling (= curve + tolerance), exposure (V > 253 V) and NC above the
+    Volt-Watt curve, ceiling (curve at V - V tol, + P tol), exposure (ceiling
+    below 100%, or V > 253 V under the 'voltage' zone rule) and NC above the
     ceiling, in % of rating. Volt-Watt is a cap: any P at or below the ceiling is permitted,
     so the "band" drawn is the tolerance between the curve and the ceiling.
     """
@@ -372,15 +430,36 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
         / S
         * 100
     )
-    ceil = curve + TOL * 100
-    exposed = (day.v > VW["V1"]).fillna(False)
+    from shared.as4777_curves import vw_ceiling, vw_exposed
+
+    v = day.v.to_numpy(dtype=float)
+    ceil = pd.Series(vw_ceiling(v, S) / S * 100, index=day.t)
+    exposed = pd.Series(vw_exposed(v, S), index=day.t).fillna(False).astype(bool)
     nc = np.where(exposed, np.maximum(0.0, day.p_pct - ceil), 0.0)
     a = pd.DataFrame(
         {"curve": curve, "ceiling": ceil, "exposed": exposed, "nc_pct": nc}, index=day.t
     )
+    # REQUIRED RESPONSE RATE view (needs the GHI estimate, P_pot): a response
+    # was required where the estimate is above the ceiling; the denominator is
+    # those intervals plus failures (P above the ceiling) whatever the estimate.
     if day.p_pot_pct is not None:
+        pot = day.p_pot_pct.reindex(day.t)
+        a["required"] = exposed & (pot > ceil).fillna(False)
+        a["rr_counted"] = a.required | (a.nc_pct > 0)
+        a["fail_confirmed"] = a.required & (a.nc_pct > 0)
+    else:
+        a["required"] = np.nan
+        a["rr_counted"] = np.nan
+        a["fail_confirmed"] = np.nan
+    if day.p_pot_pct is not None:
+        # Curtailment (measured V): every interval above 253 V, against the
+        # curve at the measured V + P tol (not the tolerance-widened ceiling).
+        limit = vw_ceiling(v, S, v_tol=0.0) / S * 100
+        above = (day.v > VW["V1"]).fillna(False).to_numpy()
         a["curtailed_pct"] = np.where(
-            exposed, np.maximum(0.0, day.p_pot_pct - day.p_pct), 0.0
+            above & (day.p_pct.to_numpy() <= limit),
+            np.maximum(0.0, day.p_pot_pct - day.p_pct),
+            0.0,
         )
     return a
 
@@ -550,7 +629,7 @@ def panel_active_power(
                 alpha=0.25,
                 edgecolor=C.REFERENCE["required"],
                 ls="--",
-                label=f"Permitted: P ≤ ceiling (curve + {TOL*100:.0f}% tol.)",
+                label=_vw_ceiling_label(),
             ),
             Line2D(
                 [],
@@ -686,9 +765,7 @@ def panel_reactive_power(ax, day: SiteDay, vv: pd.DataFrame):
             alpha=0.25,
             edgecolor=C.REFERENCE["required"],
             ls="--",
-            label=f"Accepted band (curve ±{tol*100:.0f}%; "
-            + BAND_NOTE.get(metric, "Fig. 2.1 at measured P")
-            + "; wide band below 20% P)",
+            label=_band_label(tol, metric, vv),
         ),
         Line2D(
             [],
@@ -785,11 +862,22 @@ def panel_nc_voltwatt(ax, day: SiteDay, vw: pd.DataFrame):
     ax.axhline(0, color=C.REFERENCE["zero"], lw=0.5)
     ax.set_ylabel("Volt-Watt NC\n(pp above ceiling)")
     kwh = float((vw.nc_pct / 100 * day.rating_kva).sum() * day.interval_h)
+    n_fail = int((vw.nc_pct > 0).sum())
+    if "required" in vw and vw.required.notna().any():
+        req = vw.required.astype(bool)
+        _shade(ax, day.t, req, C.STATUS["conformant"], 0.10)
+        rr = (
+            f"  ·  response required {int(req.sum())}  ·  required-response failures "
+            f"{n_fail}/{int(vw.rr_counted.astype(bool).sum())} "
+            f"(confirmed {int(vw.fail_confirmed.astype(bool).sum())})"
+        )
+    else:
+        rr = "  ·  no GHI estimate: required response not shown"
     ax.text(
         0.99,
         0.95,
-        f"Exposed {int(vw.exposed.sum())}/{len(vw)} intervals  ·  NC {int((vw.nc_pct > 0).sum())}"
-        f"  ·  {kwh:.2f} kWh above ceiling",
+        f"Exposed {int(vw.exposed.sum())}/{len(vw)} intervals  ·  above ceiling {n_fail}"
+        f"  ·  {kwh:.2f} kWh above ceiling" + rr,
         transform=ax.transAxes,
         ha="right",
         va="top",

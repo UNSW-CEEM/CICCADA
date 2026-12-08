@@ -18,7 +18,7 @@ made explicit here because guessing wrong would be a silent correctness bug:
 - A CROSS-type duplicate (one `ac_load_net` + one `pv_site_net` circuit
   reading the same physical signal) drops the LOAD-side member and keeps
   the PV-tagged one -- this mirrors the real `load_other`/`pv_site_net`
-  example Phase 3 found (site 2141096187): the duplicate there was a
+  example Phase 3 found (one site): the duplicate there was a
   load-side mistagging of a PV reading, not the other way around.
 - A SAME-type duplicate group (e.g. three `pv_site_net` circuit_ids all
   pairwise-correlated) has no such asymmetry to lean on -- there is no

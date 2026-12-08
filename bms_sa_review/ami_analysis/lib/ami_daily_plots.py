@@ -8,7 +8,7 @@ House phases have no A/B/C label in the data, so they are named L1-L3 in circuit
 
 Usage:
     from bms_sa_review.ami_analysis.lib import ami_daily_plots as Daily
-    Daily.show_site_day(674258435, month="2025-01", blind_month=blind_month, truth_month=truth_month)
+    Daily.show_site_day(SITE_ID, month="2025-01", blind_month=blind_month, truth_month=truth_month)
 """
 
 from __future__ import annotations

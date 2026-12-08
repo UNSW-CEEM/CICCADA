@@ -12,10 +12,10 @@ is a deliberate choice for genuine AMI behaviour (net-of-solar as landed,
 no correction attempted on THAT), but a per-circuit sign inversion
 (`circuit_polarity == -1`) is a different thing: it is a CT/monitoring
 -device wiring defect at that one circuit, not something a real AMI meter
-does. It was discovered by an exact, airtight match: site 13683586's
-circuit 448410 has `corr(ami_meter.P_kw, ami_raw_phaseseparate.P_kw_signed)
+does. It was discovered by an exact, airtight match: a validation site's
+its PV circuit has `corr(ami_meter.P_kw, ami_raw_phaseseparate.P_kw_signed)
 == -1.0000` and the same for Q -- every single interval, both columns,
-perfectly negated -- while its sibling circuits 448408/448409 both show
+perfectly negated -- while its two sibling circuits both show
 `corr == +1.0000` (matching `ami_circuit_metadata.circuit_polarity == 1`
 for those two).
 

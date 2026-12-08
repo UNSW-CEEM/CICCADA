@@ -13,7 +13,7 @@ reactive power and rating columns (kW / kvar, generator convention):
     b AS (SELECT *, {vvar_sql_categories(q, s, tol)} FROM a)
 
 Columns added by vvar_sql_columns:
-    q_req, q_lo, q_hi      required Q and the accepted band
+    q_req, q_lo, q_hi      required Q (at measured V) and the accepted band
     zone                   'A' / 'B' / 'C' / 'D' (as4777_curves.ZONE_LABELS)
     q_cap_legacy           Figure 2.1 floor used by the legacy band
     legacy_assessable      |P| >= 20% of rating (legacy denominator)
@@ -24,6 +24,7 @@ Columns added by vvar_sql_categories:
 """
 
 from shared.as4777_curves import (
+    default_vvar_tols,
     q_cap_absorbing_sql,
     q_conformance_floor_absorbing_sql,
     vvar_band_sql,
@@ -31,7 +32,7 @@ from shared.as4777_curves import (
     vvar_required_q_sql,
     vvar_zone_sql,
 )
-from shared.ciccada_config import AS4777
+from shared.ciccada_config import AS4777, CONFORMANCE
 
 #: Legacy categories (outside the band, P >= 20%) counted as failures.
 LEGACY_FAILURES = ("adverse", "inactive", "significant_shortfall")
@@ -48,15 +49,32 @@ LEGACY_CATEGORIES = (
 )
 
 
-def vvar_sql_columns(v="V", p="P", q="Q", s="S", tol=0.04, p_tol_vvar=0.0) -> str:
-    """SELECT-list fragment: q_req, q_lo, q_hi, zone, q_cap_legacy, legacy_assessable."""
-    q_min, q_max = vvar_band_sql(v, p, s, tol=tol, p_tol=p_tol_vvar)
+def vvar_sql_columns(
+    v="V", p="P", q="Q", s="S", tol=0.04, p_tol_vvar=None, v_tol=None, zone_rule=None
+) -> str:
+    """
+    SELECT-list fragment: q_req, q_lo, q_hi, zone, q_cap_legacy, legacy_assessable.
+
+    p_tol_vvar / v_tol: None = ciccada_config defaults (as4777_curves.default_vvar_tols).
+    Pass 0.0 to switch either off (the Stage 2 tables use 0.0 for both).
+    zone_rule: 'band' or 'voltage' (None = ciccada_config ZONE_RULE; the
+    Stage 2 tables use 'voltage').
+    """
+    p_tol_vvar, v_tol = default_vvar_tols(p_tol_vvar, v_tol)
+    q_min, q_max = vvar_band_sql(v, p, s, tol=tol, p_tol=p_tol_vvar, v_tol=v_tol)
+    zone_rule = zone_rule or CONFORMANCE["ZONE_RULE"]
+    if zone_rule == "band":
+        zone = vvar_zone_sql(v, p, s, p_tol_vvar, q_min, q_max)
+    elif zone_rule == "voltage":
+        zone = vvar_zone_sql(v, p, s, p_tol_vvar)
+    else:
+        raise ValueError(f"zone_rule must be 'band' or 'voltage', got {zone_rule!r}")
     pmin = AS4777["QCAP"]["P_MIN"]
     return f"""
             {vvar_required_q_sql(v, s)} AS q_req,
             {q_min} AS q_lo,
             {q_max} AS q_hi,
-            {vvar_zone_sql(v, p, s, p_tol_vvar)} AS zone,
+            {zone} AS zone,
             {q_conformance_floor_absorbing_sql(p, s)} AS q_cap_legacy,
             abs({p}) >= {pmin} * {s} AS legacy_assessable"""
 

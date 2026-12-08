@@ -292,13 +292,20 @@ def test_orientation_is_an_analysis_parameter_not_only_an_ingest_constant():
     The sign is not fully resolved, so it must remain sweepable WITHOUT a rebuild.
     `q_expr` is the single point every module reads Q through.
     """
+    from oem_analysis.config import se_config as C
     from oem_analysis.lib import se_contract as contract
     from oem_analysis.lib import se_params
 
     config = se_params.CONFIG
-    assert config.reactive_orientation == "as_delivered"
-    assert contract.q_expr(config) == "i.Q_kvar"
+    # default: per-phase-type sign conventions (config/se_config.py)
+    assert config.reactive_orientation == "per_phase"
+    q = contract.q_expr(config)
+    assert "is_three_phase" in q and "i.Q_kvar" in q
+    assert f"WHEN TRUE THEN {float(C.THREE_PHASE_CONVENTION)!r}" in q
+    assert f"WHEN FALSE THEN {float(C.SINGLE_PHASE_CONVENTION)!r}" in q
 
+    delivered = config.with_changes(reactive_orientation="as_delivered")
+    assert contract.q_expr(delivered) == "i.Q_kvar"
     flipped = config.with_changes(reactive_orientation="flipped")
     assert contract.q_expr(flipped) == "(-1.0 * i.Q_kvar)"
 

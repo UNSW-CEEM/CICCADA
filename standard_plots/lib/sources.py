@@ -8,7 +8,8 @@ so any plot function works with any source.
 
     load_synthetic(example)        CSV in standard_plots/ (no access needed)
     load_local(site_id, date)      local Solar Analytics store (%LOCALAPPDATA%/ciccada/ami_store)
-    load_aws(site_id, date)        Athena, solar_analytics_iceberg (needs `aws sso login --profile ciccada`)
+    load_aws(site_id, date)        Athena, solar_analytics_iceberg (needs `aws sso login --profile ciccada`);
+                                   with_estimate=True adds the GHI estimate (Volt-Watt required response)
     list_days(site_id, month, source)   rank a month's days for plotting (local or aws)
 
   Several days of one site (family B), same tidy frame:
@@ -306,6 +307,38 @@ def make_synthetic_fleet(
 # =============================================================================
 # 2. Local Solar Analytics store
 # =============================================================================
+def example_sites_path() -> Path:
+    """
+    Local file naming the real example site-days (kept OUTSIDE the repository,
+    so no site ID is ever committed). Default: <ciccada data folder>/example_sites.json,
+    i.e. %LOCALAPPDATA%\\ciccada\\example_sites.json on Windows. Override with
+    CICCADA_EXAMPLE_SITES.
+    """
+    override = os.environ.get("CICCADA_EXAMPLE_SITES")
+    if override:
+        return Path(os.path.expandvars(override)).expanduser()
+    return local_store_dir().parent / "example_sites.json"
+
+
+def example_sites(path=None) -> dict:
+    """
+    {"1P": {"site": int, "month": "YYYY-MM", "date": "YYYY-MM-DD" or None}, "3P": {...}, ...}
+    from example_sites_path(). Missing file: every example is None (the plots
+    then fall back to synthetic data / are skipped).
+    """
+    import json
+
+    path = Path(path) if path else example_sites_path()
+    if not path.exists():
+        print(
+            f"No example-site file at {path}. Create it (outside the repository) as\n"
+            '{"1P": {"site": 123, "month": "2025-01", "date": "2025-01-28"},\n'
+            ' "3P": {"site": 456, "month": "2025-01", "date": null}}'
+        )
+        return {}
+    return json.loads(path.read_text())
+
+
 def local_store_dir() -> Path:
     """Same resolution as synthetic_ami_creation/config/ami_config.py (override: CICCADA_AMI_STORE_DIR)."""
     override = os.environ.get("CICCADA_AMI_STORE_DIR")
@@ -416,12 +449,60 @@ def _aws_range(site_id: int, t0, t1):
     return df, _site_meta(meta, meta)
 
 
-def load_aws(site_id: int, date: str):
-    """PV circuits of one site for one AEST day from solar_analytics_iceberg.ts."""
-    df, meta = _aws_range(site_id, *_day_bounds_utc(date))
+def _aws_estimate(site_id: int, t0, t1) -> pd.DataFrame:
+    """
+    The Stage 1 GHI estimate of available PV power (uncurtailed_P, kW, site
+    total) for one site over UTC [t0, t1), from the all_uncurtailedpv table.
+    One small Athena query (partition-pruned on year_p / month_p).
+    """
+    from shared.aws_config import aq
+    from shared.ciccada_config import SAI, TABLES
+
+    months = pd.period_range(t0, t1 - pd.Timedelta(seconds=1), freq="M")
+    part_sql = " OR ".join(
+        f"(year_p = {m.year} AND month_p = {m.month})" for m in months
+    )
+    return aq(
+        f"""
+        SELECT t_stamp, uncurtailed_P AS P_pot_kw
+        FROM {TABLES["all_uncurtailedpv"]}
+        WHERE ({part_sql}) AND site_id = {int(site_id)}
+          AND t_stamp >= TIMESTAMP '{t0}' AND t_stamp < TIMESTAMP '{t1}'
+    """,
+        database=SAI,
+    )
+
+
+def load_aws(site_id: int, date: str, with_estimate: bool = False):
+    """
+    PV circuits of one site for one AEST day from solar_analytics_iceberg.ts.
+
+    with_estimate=True also loads the GHI estimate of available power
+    (P_pot_kw, one extra small Athena query). The Volt-Watt panels then show
+    the REQUIRED RESPONSE RATE view (intervals where the estimate is above the
+    ceiling) and curtailment; without it they can only show P vs the ceiling.
+    """
+    t0, t1 = _day_bounds_utc(date)
+    df, meta = _aws_range(site_id, t0, t1)
     if df.empty:
         raise ValueError(f"No telemetry for site {site_id} on {date}")
-    return _finish(df, meta, site_id, date, "AWS")
+    out, info = _finish(df, meta, site_id, date, "AWS")
+    if with_estimate:
+        est = _aws_estimate(site_id, t0, t1)
+        if not est.empty:
+            t = pd.to_datetime(est["t_stamp"])
+            if t.dt.tz is not None:
+                t = t.dt.tz_convert("UTC").dt.tz_localize(None)
+            est = est.assign(t_aest=t + pd.Timedelta(hours=10)).drop_duplicates(
+                "t_aest"
+            )
+            out = out.drop(columns="P_pot_kw").merge(
+                est[["t_aest", "P_pot_kw"]], on="t_aest", how="left"
+            )[COLUMNS]
+        info["source"] += (
+            " + GHI estimate" if not est.empty else " (no GHI estimate for this day)"
+        )
+    return out, info
 
 
 # =============================================================================
@@ -561,11 +642,21 @@ def _finish(df, site, site_id, date, source):
 # 5. Finding example site-days (local store)
 # =============================================================================
 # ---- shared Volt-VAr SQL (bms_sa_review/shared/vvar_sql.py) -----------------
-def _vvar_sql_columns(tol: float, p_tol_vvar: float = 0.0) -> str:
-    """Shared SELECT fragment on a relation with V, P, Q, S (see shared.vvar_sql)."""
+def _vvar_sql_columns(tol: float, p_tol_vvar=None, v_tol=None, zone_rule=None) -> str:
+    """
+    Shared SELECT fragment on a relation with V, P, Q, S (see shared.vvar_sql).
+    p_tol_vvar / v_tol / zone_rule: None = ciccada_config defaults.
+    """
     from shared.vvar_sql import vvar_sql_columns
 
-    return vvar_sql_columns("V", "P", "Q", "S", tol, p_tol_vvar)
+    return vvar_sql_columns("V", "P", "Q", "S", tol, p_tol_vvar, v_tol, zone_rule)
+
+
+def _vvar_tols() -> tuple[float, float]:
+    """(p_tol_vvar, v_tol) used by the local scans (ciccada_config defaults)."""
+    from shared.as4777_curves import default_vvar_tols
+
+    return default_vvar_tols()
 
 
 def _vvar_sql_categories(tol: float) -> str:
@@ -636,6 +727,10 @@ def find_examples(
     p_tol = CONFORMANCE["P_TOL_DEFAULT"] if p_tol is None else p_tol
     fdef = failure_definition or CONFORMANCE["FAILURE_DEFINITION_DEFAULT"]
     fails = ", ".join(f"'{c}'" for c in failure_categories(fdef))
+    from shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    vw_exp = vw_exposed_sql("V", "S", p_tol)
+    vw_ceil = vw_ceiling_sql("V", "S", p_tol)
     v_lo, v_hi = CONFORMANCE["VALID_V_OPEN"]
     v_pred = (
         f"V >= {v_floor} AND V < {v_hi}" if v_floor else f"V > {v_lo} AND V < {v_hi}"
@@ -680,8 +775,8 @@ def find_examples(
            count(*) FILTER (WHERE zone = 'A') AS vv_n,
            count(*) FILTER (WHERE zone = 'A' AND category IN ({fails})) AS vv_fail_A,
            count(*) FILTER (WHERE zone = 'C' AND category IN ({fails})) AS vv_fail_C,
-           count(*) FILTER (WHERE V > 253 AND P >= {pmin} * S) AS vw_n,
-           count(*) FILTER (WHERE V > 253 AND P >= {pmin} * S AND P > p_max + {p_tol} * S) AS vw_nc
+           count(*) FILTER (WHERE {vw_exp} AND P >= {pmin} * S) AS vw_n,
+           count(*) FILTER (WHERE {vw_exp} AND P >= {pmin} * S AND P > {vw_ceil}) AS vw_nc
     FROM b GROUP BY 1, 2
     """
     con = duckdb.connect()
@@ -909,6 +1004,10 @@ def category_counts(
     temp_dir: str | None = None,
     with_metadata: bool = True,
     keep_intervals: str | None = None,
+    failure_definition: str | None = None,
+    p_tol_vvar: float | None = None,
+    v_tol: float | None = None,
+    zone_rule: str | None = None,
     _intervals: bool = False,
 ) -> pd.DataFrame:
     """
@@ -932,14 +1031,21 @@ def category_counts(
     "P > 0.01 * S" keeps the intervals an inverter's own telemetry would report
     (inverter awake), to measure how a daylight-only dataset shifts the metrics.
     The metric definitions are unchanged.
-    tol / p_tol default to ciccada_config.CONFORMANCE. Plus site metadata
+    tol / p_tol / failure_definition default to ciccada_config.CONFORMANCE
+    (failure_definition only sets n_m3_circle_pass; the zone x category
+    counts are the same for every definition). p_tol_vvar / v_tol /
+    zone_rule: Volt-VAr tolerances and zone rule (None = ciccada_config
+    defaults; see shared.as4777_curves.vvar_band and vvar_zone). Plus site metadata
     (state, dnsp_name, manufacturer, pv_install_date, ac_capacity_kw) if
     with_metadata. Reads every interval of the month: about a minute.
     """
     import duckdb
-    from shared.as4777_curves import vw_max_p_sql
+    from shared.as4777_curves import default_vvar_tols, vw_max_p_sql
     from shared.ciccada_config import CONFORMANCE
     from shared.vvar_metrics import expected_intervals
+
+    p_tol_vvar, v_tol = default_vvar_tols(p_tol_vvar, v_tol)
+    zone_rule = zone_rule or CONFORMANCE["ZONE_RULE"]
 
     tol = CONFORMANCE["TOL_DEFAULT"] if tol is None else tol
     p_tol = CONFORMANCE["P_TOL_DEFAULT"] if p_tol is None else p_tol
@@ -953,9 +1059,11 @@ def category_counts(
         if site_ids is not None
         else ""
     )
+    from shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
     vw_case = f"""
-        CASE WHEN V <= 253 THEN 'not_exposed'
-             WHEN P > p_max + {p_tol} * S THEN 'nonconformant'
+        CASE WHEN NOT {vw_exposed_sql('V', 'S', p_tol, rule=zone_rule)} THEN 'not_exposed'
+             WHEN P > {vw_ceiling_sql('V', 'S', p_tol)} THEN 'nonconformant'
              ELSE 'conformant' END"""
     zc = [
         f"count(*) FILTER (WHERE valid AND zone = '{z}' AND category = '{c}') AS n_{z}_{c}"
@@ -977,7 +1085,8 @@ def category_counts(
     m3_fail = ", ".join(f"'{c}'" for c in MILESTONE3_FAILURES)
     from shared.vvar_metrics import failure_categories as _fc
 
-    new_fail = ", ".join(f"'{c}'" for c in _fc("reduced"))
+    fdef = failure_definition or CONFORMANCE["FAILURE_DEFINITION_DEFAULT"]
+    new_fail = ", ".join(f"'{c}'" for c in _fc(fdef))
     cnt = ",\n           ".join(
         [
             "count(*) AS n_rows",
@@ -1032,7 +1141,7 @@ def category_counts(
         JOIN (SELECT site_id, any_value(ac_capacity_kw) AS S FROM read_parquet('{meta}') GROUP BY 1) m USING (site_id)
         WHERE c.n_pv IN {n_pv} {"AND (" + keep_intervals + ")" if keep_intervals else ""}
     ),
-    a AS (SELECT *, {_vvar_sql_columns(tol)}, {vw_max_p_sql('V', 'S')} AS p_max FROM j),
+    a AS (SELECT *, {_vvar_sql_columns(tol, p_tol_vvar, v_tol, zone_rule)}, {vw_max_p_sql('V', 'S')} AS p_max FROM j),
     f AS (SELECT *, {_vvar_sql_categories(tol)}, {_milestone3_sql(tol)}, {vw_case} AS vw_cat FROM a)
     SELECT site_id, any_value(n_pv) AS n_pv,
            {cnt}
@@ -1065,7 +1174,8 @@ def category_counts(
     out["month"] = month
     out["n_expected"] = expected_intervals(*map(int, month.split("-")))
     out["tol"] = tol
-    out["p_tol_vvar"] = 0.0
+    out["p_tol_vvar"], out["v_tol"] = p_tol_vvar, v_tol
+    out["zone_rule"] = zone_rule
     print(f"{month}: {len(out):,} sites (tol {tol:.0%})")
     return out
 

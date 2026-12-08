@@ -21,15 +21,22 @@ COUNTS
   all_intervals_count  every valid interval for that site-day, any voltage.
                        The honest fleet-exposure denominator.
   assessable_count     (GHI table only) intervals where the counterfactual
-                       permits a conformance verdict at all.
+                       permits a conformance verdict at all = the REQUIRED
+                       RESPONSE RATE denominator (P above the ceiling OR the
+                       estimate above it).
+  response_required_count (GHI only) estimate above the ceiling: a response
+                       was required (the Volt-Watt "zone A"); site minimum.
+  nonconformance_confirmed_count (GHI only) P and estimate both above the
+                       ceiling. Measured-only failures =
+                       nonconformance_voltwattghi_count - this.
 
 SAFE-BY-DEFAULT
 ---------------
 Writes to `conformance_voltwatt_v2` / `conformance_voltwattghi_v2`.
 """
 
-from as4777_curves import tol_kw_sql, vw_max_p_sql
-from ciccada_config import AS4777
+# Volt-Watt ceiling and exposure: as4777_curves.vw_ceiling_sql / vw_exposed_sql (see _vw_rules_sql)
+from ciccada_config import AS4777, CONFORMANCE
 from pipeline_options import capacity_column
 from stage2_common import (
     TABLE_SUFFIX,
@@ -42,8 +49,28 @@ from stage2_common import (
     uncurtailed_partition_predicate,
 )
 
-TARGET_BASIC = f"conformance_voltwatt{TABLE_SUFFIX}"
-TARGET_GHI = f"conformance_voltwattghi{TABLE_SUFFIX}"
+TARGET_BASIC = f"conformance_voltwatt{TABLE_SUFFIX}"  # _v2: old rules, FROZEN
+TARGET_GHI = f"conformance_voltwattghi{TABLE_SUFFIX}"  # _v2: old rules, FROZEN
+#: The same tables under the agreed rules: ceiling = curve at V - V tol, + P
+#: tol; exposure = ceiling below 100% (zone rule 'band'). Never writes _v2.
+TARGET_BASIC_ALL_TOLERANCES = "conformance_voltwatt_all_tolerances_flex_included"
+TARGET_GHI_ALL_TOLERANCES = "conformance_voltwattghi_all_tolerances_flex_included"
+RULES_ALL_TOLERANCES = dict(
+    p_tol=CONFORMANCE["P_TOL_DEFAULT"],
+    v_tol=CONFORMANCE["V_TOL_DEFAULT"] if CONFORMANCE["APPLY_V_TOL_VWATT"] else 0.0,
+    zone_rule=CONFORMANCE["ZONE_RULE"],
+)
+
+
+def _vw_rules_sql(v_scored, rating_col, p_tol, v_tol, zone_rule):
+    """(exposed, ceiling) SQL. Defaults (p_tol = Q tol 4%, v_tol 0, 'voltage') = _v2."""
+    from as4777_curves import vw_ceiling_sql, vw_exposed_sql
+
+    p_tol = AS4777["TOL_FRAC"] if p_tol is None else float(p_tol)
+    exposed = vw_exposed_sql(v_scored, rating_col, p_tol, float(v_tol), zone_rule)
+    ceiling = vw_ceiling_sql(v_scored, rating_col, p_tol, float(v_tol))
+    return exposed, ceiling, p_tol
+
 
 # VW_V1 = 253.0
 
@@ -70,6 +97,9 @@ def create_table_basic(aq, database, target=TARGET_BASIC):
             rating_basis                   STRING,
             voltage_aggregation            STRING,
             flex_selection                 STRING,
+            p_tol                          DOUBLE,
+            v_tol                          DOUBLE,
+            zone_rule                      STRING,
             year                           INT,
             month                          INT
         )
@@ -99,9 +129,14 @@ def create_table_ghi(aq, database, target=TARGET_GHI):
             null_uncurtailed_P_count          BIGINT,
             all_intervals_count               BIGINT,
             total_count                       BIGINT,
+            response_required_count           BIGINT,
+            nonconformance_confirmed_count    BIGINT,
             rating_basis                      STRING,
             voltage_aggregation               STRING,
             flex_selection                    STRING,
+            p_tol                             DOUBLE,
+            v_tol                             DOUBLE,
+            zone_rule                         STRING,
             year                              INT,
             month                             INT
         )
@@ -135,6 +170,9 @@ def _insert_sql_basic(
     rating_basis="ac_capacity_kw",
     voltage_aggregation="avg",
     flex_selection="exclude",
+    p_tol=None,
+    v_tol=0.0,
+    zone_rule="voltage",
 ):
     # Volt-Watt does not need reactive power -> one less column off the fact table.
     data = site_agg_cte(
@@ -153,10 +191,9 @@ def _insert_sql_basic(
     # Stabilise the floating-point site-average voltage before using the
     # strict AS/NZS 4777.2 Volt-Watt exposure boundary.
     v_scored = "round(V, 6)"
-    vw_exposed = f"{v_scored} > {VW_V1}"
-
-    max_p = vw_max_p_sql(v_scored, rating_col)
-    tol = tol_kw_sql(rating_col)
+    vw_exposed, ceiling, p_tol = _vw_rules_sql(
+        v_scored, rating_col, p_tol, v_tol, zone_rule
+    )
 
     return f"""
     INSERT INTO {target}
@@ -165,7 +202,7 @@ def _insert_sql_basic(
 
     limits AS (
         SELECT site_id, t_stamp, P_kW, V, ac_capacity_kw,
-               ({max_p}) + {tol} AS max_P_volt_watt
+               {ceiling} AS max_P_volt_watt
         FROM data
     ),
 
@@ -177,7 +214,9 @@ def _insert_sql_basic(
                {temporal_cols('t_stamp')},
                CASE WHEN {vw_exposed}
                     THEN greatest(0, P_kW - max_P_volt_watt)
-                    ELSE NULL END AS nonconformance_voltwatt
+                    ELSE NULL END AS nonconformance_voltwatt,
+               -- exposure flag carried forward (the rating column is not)
+               CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag
         FROM limits
     )
 
@@ -191,10 +230,13 @@ def _insert_sql_basic(
         sum(CASE WHEN nonconformance_voltwatt > 0 THEN 1 ELSE 0 END)
                                                         AS nonconformance_voltwatt_count,
         count(*)                                        AS all_intervals_count,
-        sum(CASE WHEN {vw_exposed} THEN 1 ELSE 0 END)    AS total_count,   -- R13
+        sum(vw_exposed_flag)                            AS total_count,   -- R13
         '{rating_basis}'                                AS rating_basis,
         '{voltage_aggregation}'                         AS voltage_aggregation,
         '{flex_selection}'                              AS flex_selection,
+        CAST({float(p_tol)!r} AS double)                AS p_tol,
+        CAST({float(v_tol)!r} AS double)                AS v_tol,
+        '{zone_rule}'                                   AS zone_rule,
         year_aest                                       AS year,
         month_aest                                      AS month
     FROM scored
@@ -217,6 +259,9 @@ def _insert_sql_ghi(
     rating_basis="ac_capacity_kw",
     voltage_aggregation="avg",
     flex_selection="exclude",
+    p_tol=None,
+    v_tol=0.0,
+    zone_rule="voltage",
 ):
     data = site_agg_cte(
         partitions,
@@ -233,10 +278,15 @@ def _insert_sql_ghi(
 
     # Must use exactly the same stable voltage and exposure test as Basic.
     v_scored = "round(V, 6)"
-    vw_exposed = f"{v_scored} > {VW_V1}"
-
-    max_p = vw_max_p_sql(v_scored, rating_col)
-    tol = tol_kw_sql(rating_col)
+    vw_exposed, ceiling, p_tol = _vw_rules_sql(
+        v_scored, rating_col, p_tol, v_tol, zone_rule
+    )
+    # Curtailment is a physical estimate: measured V, every interval above
+    # 253 V (the whole 253-260 V ramp), limit = curve at the MEASURED V + P tol.
+    # (With the _v2 defaults this is identical to the conformance ceiling.)
+    curt_exposed, curt_limit, _ = _vw_rules_sql(
+        v_scored, rating_col, p_tol, 0.0, "voltage"
+    )
     unc_pred = uncurtailed_partition_predicate(
         partitions,
         alias="a",
@@ -256,7 +306,8 @@ def _insert_sql_ghi(
             d.P_kW,
             d.V,
             d.ac_capacity_kw,
-            ({max_p}) + {tol} AS max_P_volt_watt,
+            {ceiling} AS max_P_volt_watt,
+            {curt_limit} AS max_P_curtailment,
             a.uncurtailed_P
         FROM data d
         LEFT JOIN (
@@ -278,6 +329,7 @@ def _insert_sql_ghi(
             V,
             uncurtailed_P,
             max_P_volt_watt,
+            max_P_curtailment,
             {temporal_cols('t_stamp')},
 
             -- A Volt-Watt verdict is assessable when:
@@ -308,10 +360,10 @@ def _insert_sql_ghi(
             -- sufficient counterfactual power was available, while actual P
             -- remained at or below the permitted Volt-Watt limit.
             CASE
-                WHEN {vw_exposed}
+                WHEN {curt_exposed}
                      AND P_kW IS NOT NULL
-                     AND uncurtailed_P > max_P_volt_watt
-                     AND P_kW <= max_P_volt_watt
+                     AND uncurtailed_P > max_P_curtailment
+                     AND P_kW <= max_P_curtailment
                 THEN uncurtailed_P - P_kW
 
                 ELSE NULL
@@ -335,7 +387,32 @@ def _insert_sql_ghi(
                      AND uncurtailed_P IS NULL
                 THEN 1
                 ELSE 0
-            END AS null_uncurtailed_P
+            END AS null_uncurtailed_P,
+
+            -- exposure flag carried forward (the rating column is not)
+            CASE WHEN {vw_exposed} THEN 1 ELSE 0 END AS vw_exposed_flag,
+
+            -- REQUIRED RESPONSE RATE: a response was required (the GHI
+            -- estimate shows enough sun to exceed the ceiling). Same role as
+            -- Volt-VAr zone A; the site minimum is counted on this.
+            CASE
+                WHEN {vw_exposed}
+                     AND P_kW IS NOT NULL
+                     AND uncurtailed_P > max_P_volt_watt
+                THEN 1
+                ELSE 0
+            END AS response_required,
+
+            -- Failure split: confirmed = measured P AND the estimate are both
+            -- above the ceiling. Measured-only failures (estimate below or
+            -- missing) = nonconformance_voltwattghi_count - this.
+            CASE
+                WHEN {vw_exposed}
+                     AND P_kW > max_P_volt_watt
+                     AND uncurtailed_P > max_P_volt_watt
+                THEN 1
+                ELSE 0
+            END AS nonconformance_confirmed
 
         FROM limits
     )
@@ -377,16 +454,18 @@ def _insert_sql_ghi(
         count(*)
             AS all_intervals_count,
 
-        sum(
-            CASE
-                WHEN {vw_exposed} THEN 1
-                ELSE 0
-            END
-        ) AS total_count,
+        sum(vw_exposed_flag) AS total_count,
+
+        sum(response_required) AS response_required_count,
+
+        sum(nonconformance_confirmed) AS nonconformance_confirmed_count,
 
         '{rating_basis}' AS rating_basis,
         '{voltage_aggregation}' AS voltage_aggregation,
         '{flex_selection}' AS flex_selection,
+        CAST({float(p_tol)!r} AS double) AS p_tol,
+        CAST({float(v_tol)!r} AS double) AS v_tol,
+        '{zone_rule}' AS zone_rule,
 
         year_aest AS year,
         month_aest AS month
@@ -507,14 +586,28 @@ def validate_basic(aq, database, target=TARGET_BASIC):
     return shape, dupes, coh
 
 
-def validate_ghi(aq, database, target=TARGET_GHI):
+def validate_ghi(aq, database, target=TARGET_GHI, check_split=True):
+    """check_split=False for tables built before response_required_count /
+    nonconformance_confirmed_count existed (the frozen _v2 table)."""
     shape = _shape(aq, database, target)
     dupes = _dupes(aq, database, target)
+    split = (
+        """,
+               sum(CASE WHEN response_required_count > assessable_count THEN 1 ELSE 0 END) AS required_above_assessable_rows,
+               sum(CASE WHEN nonconformance_confirmed_count > nonconformance_voltwattghi_count
+                          OR nonconformance_confirmed_count > response_required_count
+                        THEN 1 ELSE 0 END) AS confirmed_split_rows,
+               sum(CASE WHEN response_required_count + nonconformance_voltwattghi_count
+                             - nonconformance_confirmed_count <> assessable_count
+                        THEN 1 ELSE 0 END) AS denominator_identity_rows"""
+        if check_split
+        else ""
+    )
     coh = aq(
         f"""
         SELECT sum(CASE WHEN curtailment_voltwattghi_sum < 0 THEN 1 ELSE 0 END) AS neg_curtailment_rows,
                sum(CASE WHEN assessable_count > total_count THEN 1 ELSE 0 END)  AS impossible_rows,
-               sum(CASE WHEN total_count > all_intervals_count THEN 1 ELSE 0 END) AS count_inversion_rows
+               sum(CASE WHEN total_count > all_intervals_count THEN 1 ELSE 0 END) AS count_inversion_rows{split}
         FROM {target}
     """,
         database=database,
