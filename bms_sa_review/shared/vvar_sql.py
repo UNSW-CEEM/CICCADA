@@ -2,11 +2,11 @@
 Volt-VAr interval scoring as SQL SELECT-list fragments (Athena/Trino/DuckDB).
 =============================================================================
 
-One place for the SQL every pipeline uses 
-(standard_plots local scans, the OEM pipeline, and Stage 2 later), 
+One place for the SQL every pipeline uses
+(standard_plots local scans, the OEM pipeline, and Stage 2 later),
 built from the SQL twins in as4777_curves so the rules cannot drift from the Python versions in vvar_metrics.
 
-Use in two steps, on a relation with site-total voltage, active power, 
+Use in two steps, on a relation with site-total voltage, active power,
 reactive power and rating columns (kW / kvar, generator convention):
 
     a AS (SELECT *, {vvar_sql_columns(v, p, q, s, tol)} FROM data),
@@ -24,10 +24,10 @@ Columns added by vvar_sql_categories:
 """
 
 from shared.as4777_curves import (
+    default_vvar_tols,
     q_cap_absorbing_sql,
     q_conformance_floor_absorbing_sql,
     vvar_band_sql,
-    default_vvar_tols,
     vvar_category_sql,
     vvar_required_q_sql,
     vvar_zone_sql,
@@ -153,7 +153,9 @@ def zone_count_sql(valid="valid", day="day", with_days=True) -> str:
         "count(*) AS n_rows",
         f"count(*) FILTER (WHERE {valid}) AS n_valid",
     ]
-    parts += [f"count(*) FILTER (WHERE {valid} AND zone = '{z}') AS n_{z}" for z in ZONES]
+    parts += [
+        f"count(*) FILTER (WHERE {valid} AND zone = '{z}') AS n_{z}" for z in ZONES
+    ]
     parts += [
         f"count(*) FILTER (WHERE {valid} AND zone = '{z}' AND category = '{c}') AS n_{z}_{c}"
         for z in ZONES

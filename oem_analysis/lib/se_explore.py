@@ -420,10 +420,12 @@ def site_voltwatt_day(con, site_alias: str, day: str, config=None) -> pd.DataFra
     # Conformance: agreed rules (curve at V - V tol, + P tol; exposed when that
     # ceiling is below 100%). Curtailment: measured V, every interval > 253 V,
     # limit = curve at the measured V + P tol.
-    ceiling = vw_ceiling_sql(v_scored, "rating_kva", config.tolerance_fraction,
-                             config.v_tol_fraction)
-    conf_exposed = vw_exposed_sql(v_scored, "rating_kva", config.tolerance_fraction,
-                                  config.v_tol_fraction)
+    ceiling = vw_ceiling_sql(
+        v_scored, "rating_kva", config.tolerance_fraction, config.v_tol_fraction
+    )
+    conf_exposed = vw_exposed_sql(
+        v_scored, "rating_kva", config.tolerance_fraction, config.v_tol_fraction
+    )
     curt_limit = vw_ceiling_sql(v_scored, "rating_kva", config.tolerance_fraction, 0.0)
 
     have_cf = C.store_path("se_uncurtailedpv").exists()
@@ -588,8 +590,10 @@ def plot_voltwatt_day(frame, site_alias: str, day: str, config=None, figsize=(13
         color="#1a1a1a",
         lw=1.7,
         zorder=5,
-        label=(f"Volt-Watt ceiling (curve at V − {config.v_tol_fraction * 230:.1f} V, "
-               f"+{config.tolerance_fraction:.0%} P tol)"),
+        label=(
+            f"Volt-Watt ceiling (curve at V − {config.v_tol_fraction * 230:.1f} V, "
+            f"+{config.tolerance_fraction:.0%} P tol)"
+        ),
     )
     ax.plot(t, d.P_kW, color=C_P, lw=1.7, zorder=4, label="Measured P")
     ax.set_ylabel("Power (kW)")

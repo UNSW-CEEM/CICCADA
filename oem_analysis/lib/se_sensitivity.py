@@ -45,11 +45,16 @@ DEFAULT_SWEEPS: dict[str, dict] = {
     },
     "Q tolerance: 2%": {"tolerance_fraction": 0.02},
     "Q tolerance: 6%": {"tolerance_fraction": 0.06},
-    "Q tolerance only (P and V off)": {"p_tol_vvar_fraction": 0.0, "v_tol_fraction": 0.0},
+    "Q tolerance only (P and V off)": {
+        "p_tol_vvar_fraction": 0.0,
+        "v_tol_fraction": 0.0,
+    },
     "V tolerance off": {"v_tol_fraction": 0.0},
     "P tolerance off": {"p_tol_vvar_fraction": 0.0},
     "OEM tolerances halved (Q 2%, P 2%, V 0.5%)": {
-        "tolerance_fraction": 0.02, "p_tol_vvar_fraction": 0.02, "v_tol_fraction": 0.005,
+        "tolerance_fraction": 0.02,
+        "p_tol_vvar_fraction": 0.02,
+        "v_tol_fraction": 0.005,
     },
     "include night-anomaly sites": {"night_anomaly_selection": "include"},
     "exclude derating intervals": {"derating_selection": "exclude"},
@@ -111,7 +116,9 @@ def sweep_conformance(
                 # non-conformance frequency (headline 2)
                 "frequency_fail_pct": round(summary.frequency_fail_pct_of_valid, 3),
                 "pct_sites_conformant_frequency": round(
-                    100 * (verdicts.loc[fq_ok, "frequency_verdict"] == "conformant").mean(), 2
+                    100
+                    * (verdicts.loc[fq_ok, "frequency_verdict"] == "conformant").mean(),
+                    2,
                 ),
             }
         )
@@ -301,7 +308,9 @@ def sweep_min_intervals(
 
 
 def min_interval_exposure_profile(
-    site_day: pd.DataFrame, mode: str = "voltwatt", config=None,
+    site_day: pd.DataFrame,
+    mode: str = "voltwatt",
+    config=None,
     metric: str = "required_response_rate",
 ) -> pd.DataFrame:
     """
@@ -339,4 +348,3 @@ def min_interval_exposure_profile(
         f"{len(nonconf):,} above 10%"
     )
     return pd.DataFrame(rows)
-

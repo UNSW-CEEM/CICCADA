@@ -41,7 +41,14 @@ import numpy as np
 import pandas as pd
 
 #: Datasheet file columns.
-DATASHEET_COLUMNS = ("manufacturer", "model", "nominal_kw", "max_kva", "source_url", "note")
+DATASHEET_COLUMNS = (
+    "manufacturer",
+    "model",
+    "nominal_kw",
+    "max_kva",
+    "source_url",
+    "note",
+)
 #: ac_capacity_kw within this relative distance of the datasheet max kVA counts as a match.
 MATCH_TOL = 0.02
 #: Manufacturer labels that mean "model unknown" (matched case-insensitively, substring).
@@ -59,22 +66,37 @@ def _ciccada_base() -> Path:
 def local_metadata_path() -> Path:
     """Local Solar Analytics site metadata (override: CICCADA_AMI_STORE_DIR)."""
     store = os.environ.get("CICCADA_AMI_STORE_DIR")
-    root = Path(os.path.expandvars(store)).expanduser() if store else _ciccada_base() / "ami_store"
+    root = (
+        Path(os.path.expandvars(store)).expanduser()
+        if store
+        else _ciccada_base() / "ami_store"
+    )
     return root / "ami_site_metadata.parquet"
 
 
 def datasheet_path() -> Path:
     """Private datasheet ratings CSV (override: CICCADA_RATINGS_CSV)."""
     p = os.environ.get("CICCADA_RATINGS_CSV")
-    return Path(os.path.expandvars(p)).expanduser() if p else (
-        _ciccada_base() / "ratings" / "inverter_datasheet_ratings.csv")
+    return (
+        Path(os.path.expandvars(p)).expanduser()
+        if p
+        else (_ciccada_base() / "ratings" / "inverter_datasheet_ratings.csv")
+    )
 
 
 # ---------------------------------------------------------------------------
 # Site metadata
 # ---------------------------------------------------------------------------
-META_COLUMNS = ("site_id", "manufacturer", "model", "ac_capacity_kw", "dc_capacity_kw",
-                "s_99", "inverter_count", "flex_export_detected")
+META_COLUMNS = (
+    "site_id",
+    "manufacturer",
+    "model",
+    "ac_capacity_kw",
+    "dc_capacity_kw",
+    "s_99",
+    "inverter_count",
+    "flex_export_detected",
+)
 
 
 def athena_metadata_sql(metadata_table="meta_up23c") -> str:
@@ -96,7 +118,9 @@ def athena_metadata_sql(metadata_table="meta_up23c") -> str:
     """
 
 
-def load_site_metadata(source="local", aq=None, database=None, path=None) -> pd.DataFrame:
+def load_site_metadata(
+    source="local", aq=None, database=None, path=None
+) -> pd.DataFrame:
     """
     source='local': the local store's ami_site_metadata.parquet (free; the sites
     in the local extract). source='athena': athena_metadata_sql via `aq`
@@ -110,12 +134,18 @@ def load_site_metadata(source="local", aq=None, database=None, path=None) -> pd.
     elif source == "athena":
         if aq is None:
             raise ValueError("source='athena' needs aq")
-        d = aq(athena_metadata_sql(), database=database) if database else aq(athena_metadata_sql())
+        d = (
+            aq(athena_metadata_sql(), database=database)
+            if database
+            else aq(athena_metadata_sql())
+        )
     else:
         raise ValueError("source must be 'local' or 'athena'")
     d = d.copy()
-    d["model_identified"] = ~d["manufacturer"].fillna("").str.lower().str.contains(
-        "|".join(UNIDENTIFIED)) & d["model"].notna()
+    d["model_identified"] = (
+        ~d["manufacturer"].fillna("").str.lower().str.contains("|".join(UNIDENTIFIED))
+        & d["model"].notna()
+    )
     d["s99_over_ac"] = d["s_99"] / d["ac_capacity_kw"].where(d["ac_capacity_kw"] > 0)
     return d
 
@@ -127,7 +157,9 @@ def field_inventory(meta: pd.DataFrame, top=(10, 20, 50)) -> pd.DataFrame:
     """One column of facts about the rating fields."""
     n = len(meta)
     ident = meta[meta.model_identified]
-    per_model = ident.groupby(["manufacturer", "model"]).size().sort_values(ascending=False)
+    per_model = (
+        ident.groupby(["manufacturer", "model"]).size().sort_values(ascending=False)
+    )
     ac_values = ident.groupby(["manufacturer", "model"])["ac_capacity_kw"].nunique()
     rows = {
         "sites": n,
@@ -135,17 +167,32 @@ def field_inventory(meta: pd.DataFrame, top=(10, 20, 50)) -> pd.DataFrame:
         "sites with an identified model": len(ident),
         "sites with an unidentified ('generic') model": n - len(ident),
         "distinct identified models": len(per_model),
-        "identified models with more than one ac_capacity_kw value": int((ac_values > 1).sum()),
-        "sites with more than one inverter": int((meta.get("inverter_count", pd.Series(1, index=meta.index)) > 1).sum()),
-        "sites with s_99 above ac_capacity_kw by > 3%": int((meta.s99_over_ac > 1.03).sum()),
+        "identified models with more than one ac_capacity_kw value": int(
+            (ac_values > 1).sum()
+        ),
+        "sites with more than one inverter": int(
+            (meta.get("inverter_count", pd.Series(1, index=meta.index)) > 1).sum()
+        ),
+        "sites with s_99 above ac_capacity_kw by > 3%": int(
+            (meta.s99_over_ac > 1.03).sum()
+        ),
         "median s_99 / ac_capacity_kw": round(float(meta.s99_over_ac.median()), 3),
     }
     for k in top:
-        rows[f"sites covered by the top {k} identified models"] = int(per_model.head(k).sum())
+        rows[f"sites covered by the top {k} identified models"] = int(
+            per_model.head(k).sum()
+        )
     out = pd.Series(rows, name="value").to_frame()
     out["% of sites"] = (100 * out["value"] / n).round(1)
-    out.loc[["sites", "distinct identified models", "identified models with more than one "
-             "ac_capacity_kw value", "median s_99 / ac_capacity_kw"], "% of sites"] = np.nan
+    out.loc[
+        [
+            "sites",
+            "distinct identified models",
+            "identified models with more than one " "ac_capacity_kw value",
+            "median s_99 / ac_capacity_kw",
+        ],
+        "% of sites",
+    ] = np.nan
     return out
 
 
@@ -153,15 +200,19 @@ def model_table(meta: pd.DataFrame, top=30, min_sites=1) -> pd.DataFrame:
     """Per identified model: sites, ac_capacity_kw, observed apparent power."""
     d = meta[meta.model_identified & (meta.ac_capacity_kw > 0)]
     g = d.groupby(["manufacturer", "model"])
-    out = pd.DataFrame({
-        "n_sites": g.size(),
-        "ac_capacity_kw": g["ac_capacity_kw"].median(),
-        "n_ac_capacity_values": g["ac_capacity_kw"].nunique(),
-        "s_99_median_kva": g["s_99"].median().round(2),
-        "s99_over_ac_median": g["s99_over_ac"].median().round(3),
-        "s99_over_ac_p90": g["s99_over_ac"].quantile(0.9).round(3),
-        "share_sites_s99_above_ac_3pct": g["s99_over_ac"].apply(lambda x: (x > 1.03).mean()).round(3),
-    }).reset_index()
+    out = pd.DataFrame(
+        {
+            "n_sites": g.size(),
+            "ac_capacity_kw": g["ac_capacity_kw"].median(),
+            "n_ac_capacity_values": g["ac_capacity_kw"].nunique(),
+            "s_99_median_kva": g["s_99"].median().round(2),
+            "s99_over_ac_median": g["s99_over_ac"].median().round(3),
+            "s99_over_ac_p90": g["s99_over_ac"].quantile(0.9).round(3),
+            "share_sites_s99_above_ac_3pct": g["s99_over_ac"]
+            .apply(lambda x: (x > 1.03).mean())
+            .round(3),
+        }
+    ).reset_index()
     out = out[out.n_sites >= min_sites].sort_values("n_sites", ascending=False)
     total = len(meta)
     out["cum_share_of_all_sites_pct"] = (100 * out.n_sites.cumsum() / total).round(1)
@@ -178,8 +229,10 @@ def _norm(s: pd.Series) -> pd.Series:
 def _model_key(manufacturer: pd.Series, model: pd.Series) -> pd.Series:
     """Lower-case, no spaces, manufacturer prefix removed ('Acme X 5.0' = 'X 5.0')."""
     mf, md = _norm(manufacturer), _norm(model)
-    return pd.Series([m[len(f):] if f and m.startswith(f) else m for f, m in zip(mf, md)],
-                     index=model.index)
+    return pd.Series(
+        [m[len(f) :] if f and m.startswith(f) else m for f, m in zip(mf, md)],
+        index=model.index,
+    )
 
 
 def load_datasheets(path=None) -> pd.DataFrame:
@@ -187,7 +240,8 @@ def load_datasheets(path=None) -> pd.DataFrame:
     if not p.exists():
         raise FileNotFoundError(
             f"No datasheet ratings file at {p}. It is kept outside the repository "
-            "(it names manufacturers); set CICCADA_RATINGS_CSV or create it.")
+            "(it names manufacturers); set CICCADA_RATINGS_CSV or create it."
+        )
     d = pd.read_csv(p)
     missing = set(DATASHEET_COLUMNS) - set(d.columns)
     if missing:
@@ -198,8 +252,9 @@ def load_datasheets(path=None) -> pd.DataFrame:
     return d
 
 
-def compare_with_datasheets(models: pd.DataFrame, datasheets: pd.DataFrame,
-                            match_tol=MATCH_TOL) -> pd.DataFrame:
+def compare_with_datasheets(
+    models: pd.DataFrame, datasheets: pd.DataFrame, match_tol=MATCH_TOL
+) -> pd.DataFrame:
     """
     models: model_table (or any frame with manufacturer, model, n_sites,
     ac_capacity_kw). Adds the datasheet values and a `case`:
@@ -227,12 +282,14 @@ def compare_with_datasheets(models: pd.DataFrame, datasheets: pd.DataFrame,
 def rating_gap_summary(comparison: pd.DataFrame, n_sites_total=None) -> pd.DataFrame:
     """Sites and models per case, with the median gap."""
     g = comparison.groupby("case")
-    out = pd.DataFrame({
-        "models": g.size(),
-        "sites": g["n_sites"].sum(),
-        "median_gap_pct": g["gap_pct"].median(),
-        "max_gap_pct": g["gap_pct"].max(),
-    }).sort_values("sites", ascending=False)
+    out = pd.DataFrame(
+        {
+            "models": g.size(),
+            "sites": g["n_sites"].sum(),
+            "median_gap_pct": g["gap_pct"].median(),
+            "max_gap_pct": g["gap_pct"].max(),
+        }
+    ).sort_values("sites", ascending=False)
     if n_sites_total:
         out["% of all sites"] = (100 * out["sites"] / n_sites_total).round(1)
     return out
@@ -246,9 +303,13 @@ def candidate_rating(meta: pd.DataFrame, datasheets: pd.DataFrame) -> pd.DataFra
     """
     d = meta[["site_id", "manufacturer", "model", "ac_capacity_kw"]].copy()
     d["key"] = _model_key(d.manufacturer, d.model)
-    d = d.merge(datasheets[["key", "max_kva"]], on="key", how="left").drop(columns="key")
+    d = d.merge(datasheets[["key", "max_kva"]], on="key", how="left").drop(
+        columns="key"
+    )
     d["candidate_s_rated_kva"] = d["max_kva"].fillna(d["ac_capacity_kw"])
-    d["candidate_source"] = np.where(d["max_kva"].notna(), "datasheet max kVA", "ac_capacity_kw")
+    d["candidate_source"] = np.where(
+        d["max_kva"].notna(), "datasheet max kVA", "ac_capacity_kw"
+    )
     return d
 
 
@@ -260,8 +321,14 @@ def plot_gap(comparison: pd.DataFrame, title="ac_capacity_kw vs datasheet max kV
     import matplotlib.pyplot as plt
 
     d = comparison.dropna(subset=["max_kva"]).sort_values("gap_pct")
-    labels = d["manufacturer"].astype(str) + " " + d["model"].astype(str) + \
-        "  (" + d["n_sites"].astype(int).astype(str) + " sites)"
+    labels = (
+        d["manufacturer"].astype(str)
+        + " "
+        + d["model"].astype(str)
+        + "  ("
+        + d["n_sites"].astype(int).astype(str)
+        + " sites)"
+    )
     fig, ax = plt.subplots(figsize=(9, max(3, 0.32 * len(d))), dpi=120)
     colours = np.where(d["case"] == "below max kVA (kW, not kVA)", "#C0504D", "#7F7F7F")
     ax.barh(labels, d["gap_pct"], color=colours)

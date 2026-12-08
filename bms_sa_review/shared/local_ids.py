@@ -32,7 +32,9 @@ def example_ids_path() -> Path:
     # the local AMI store (CICCADA_AMI_STORE_DIR), else <LOCALAPPDATA>/ciccada.
     store = os.environ.get("CICCADA_AMI_STORE_DIR")
     if store:
-        return Path(os.path.expandvars(store)).expanduser().parent / "example_sites.json"
+        return (
+            Path(os.path.expandvars(store)).expanduser().parent / "example_sites.json"
+        )
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
     root = (Path(base) if base else Path.home() / ".local" / "share") / "ciccada"
     return root / "example_sites.json"
@@ -47,6 +49,6 @@ def example_id(name: str, default=None):
     if default is not None:
         return default
     raise KeyError(
-        f"No example ID named {name!r} in {path}. Add it under \"notebook_ids\" "
+        f'No example ID named {name!r} in {path}. Add it under "notebook_ids" '
         f"(this file is outside the repository; real IDs are never committed)."
     )

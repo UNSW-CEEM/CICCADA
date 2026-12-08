@@ -188,10 +188,15 @@ def fetch_vw_response_site_year(aq, config):
     table = config.tables["conformance_voltwattghi"]
     have = table_columns(aq, config, table)
     new_cols = ""
-    for col, alias in (("response_required_count", "response_required_count"),
-                       ("nonconformance_confirmed_count", "nonconf_confirmed_count")):
-        new_cols += (f"sum({col}) AS {alias},\n               " if col in have
-                     else f"CAST(NULL AS BIGINT) AS {alias},\n               ")
+    for col, alias in (
+        ("response_required_count", "response_required_count"),
+        ("nonconformance_confirmed_count", "nonconf_confirmed_count"),
+    ):
+        new_cols += (
+            f"sum({col}) AS {alias},\n               "
+            if col in have
+            else f"CAST(NULL AS BIGINT) AS {alias},\n               "
+        )
     return aq(
         f"""
         SELECT site_id, year,
@@ -257,7 +262,9 @@ def fetch_vvar_zone_counts(aq, config, tol=None, by=("site_id", "year")):
 
     tol = CONFORMANCE["TOL_DEFAULT"] if tol is None else float(tol)
     if tol not in tuple(CONFORMANCE["TOL_OPTIONS"]):
-        raise ValueError(f"tol must be one of {CONFORMANCE['TOL_OPTIONS']}, got {tol!r}")
+        raise ValueError(
+            f"tol must be one of {CONFORMANCE['TOL_OPTIONS']}, got {tol!r}"
+        )
     by = list(by)
     table = config.tables["conformance_voltvar_zones"]
     cols = zone_count_names(with_days=False) + [
@@ -293,7 +300,9 @@ def fetch_vvar_zone_counts(aq, config, tol=None, by=("site_id", "year")):
             database=config.database,
         )
         if len(rules) != 1:
-            raise ValueError(f"{table} mixes several rule sets: {rules.to_dict('records')}")
+            raise ValueError(
+                f"{table} mixes several rule sets: {rules.to_dict('records')}"
+            )
         for col in ("p_tol_vvar", "v_tol", "zone_rule"):
             out[col] = rules[col].iloc[0]
     else:  # _v2: built without P or V tolerance, zones by voltage

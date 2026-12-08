@@ -53,7 +53,11 @@ __all__ = [
 ]
 
 #: Display order everywhere: legacy first (the original results), then the two new ones.
-METRICS = ("legacy_conformance_rate", "nonconformance_frequency", "required_response_rate")
+METRICS = (
+    "legacy_conformance_rate",
+    "nonconformance_frequency",
+    "required_response_rate",
+)
 SHORT = {
     "legacy_conformance_rate": "legacy",
     "nonconformance_frequency": "frequency",
@@ -84,14 +88,21 @@ def flip_table(metrics: pd.DataFrame, a: str, b: str) -> pd.DataFrame:
     tot = fails.sum(axis=1).replace(0, np.nan)
     for z in ZONES:
         m[f"failures_in_zone_{z}_%"] = (100 * m[f"ffail_{z}"] / tot).round(1)
-    keep = (
-        ["site_alias", "state", "is_three_phase", "change",
-         f"{a}_verdict", f"{b}_verdict",
-         "legacy_nonconformance_rate", "nonconformance_frequency",
-         "required_response_nonconformance_rate", "voltage_exposure", "coverage",
-         "n_valid", "n_A"]
-        + [f"failures_in_zone_{z}_%" for z in ZONES]
-    )
+    keep = [
+        "site_alias",
+        "state",
+        "is_three_phase",
+        "change",
+        f"{a}_verdict",
+        f"{b}_verdict",
+        "legacy_nonconformance_rate",
+        "nonconformance_frequency",
+        "required_response_nonconformance_rate",
+        "voltage_exposure",
+        "coverage",
+        "n_valid",
+        "n_A",
+    ] + [f"failures_in_zone_{z}_%" for z in ZONES]
     return m[[c for c in keep if c in m.columns]]
 
 
@@ -115,13 +126,17 @@ def pick_examples(
         picks.append(pool.sample(min(n, len(pool)), random_state=seed))
     out = pd.concat(picks, ignore_index=True)
     if zone_counts is not None:
-        best = (
-            zone_counts.sort_values("n_A", ascending=False)
-            .drop_duplicates("site_alias")[["site_alias", "month"]]
-        )
+        best = zone_counts.sort_values("n_A", ascending=False).drop_duplicates(
+            "site_alias"
+        )[["site_alias", "month"]]
         out = out.merge(best, on="site_alias", how="left")
     order = out.change.str.startswith("same:")
-    return out.assign(_o=order).sort_values(["_o", "change"]).drop(columns="_o").reset_index(drop=True)
+    return (
+        out.assign(_o=order)
+        .sort_values(["_o", "change"])
+        .drop(columns="_o")
+        .reset_index(drop=True)
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -155,7 +170,9 @@ def site_frame(con, config, site_alias: str, start, end) -> tuple[pd.DataFrame, 
     info = {
         "rating_kva": float(s.rating),
         "label": f"OEM site {site_alias}",
-        "date": str(days[0].date()) if len(days) == 1 else f"{days[0].date()} to {days[-1].date()}",
+        "date": str(days[0].date())
+        if len(days) == 1
+        else f"{days[0].date()} to {days[-1].date()}",
         "source": "OEM inverter telemetry (local store)",
         "rating_basis": f"{config.rating_basis} (empirical; no nameplate in this dataset)",
         "site": {"state": s.state, "n_pv_circuits": 3 if s.is_three_phase else 1},
@@ -221,14 +238,24 @@ def oem_hourly_coverage(con, config=None) -> pd.DataFrame:
 def plot_hourly_coverage(cov: pd.DataFrame):
     """Bars: OEM rows per AEST hour as % of expected."""
     fig, ax = plt.subplots(figsize=(10, 3.6))
-    ax.bar(cov.hour_aest, cov.rows_pct_of_expected, color=PAL.QUANTITY["Q"], width=0.8, zorder=2)
+    ax.bar(
+        cov.hour_aest,
+        cov.rows_pct_of_expected,
+        color=PAL.QUANTITY["Q"],
+        width=0.8,
+        zorder=2,
+    )
     ax.axhline(100, color=PAL.REFERENCE["threshold"], ls=":", lw=1)
     ax.set_xticks(range(0, 24, 2))
     ax.set_xlim(-0.6, 23.6)
     ax.set_ylim(0, 105)
     ax.set_xlabel("Hour of day (AEST, UTC+10)")
     ax.set_ylabel("Rows reported\n(% of expected)")
-    ax.set_title("OEM telemetry coverage by hour: the inverter stops reporting when it sleeps", loc="left", fontsize=10)
+    ax.set_title(
+        "OEM telemetry coverage by hour: the inverter stops reporting when it sleeps",
+        loc="left",
+        fontsize=10,
+    )
     fig.tight_layout()
     return fig
 
@@ -249,6 +276,7 @@ def night_effect_on_solar_analytics(
     'awake'). n_sites: random sample of sites (None = all; about a minute per run).
     """
     import duckdb
+
     from standard_plots.lib import c_categories, sources
 
     ids = None
@@ -260,35 +288,51 @@ def night_effect_on_solar_analytics(
     runs = {}
     for name, filt in [("full day", None), ("inverter awake only", keep)]:
         c = sources.category_counts(
-            month, site_ids=ids, keep_intervals=filt, with_metadata=False, **category_counts_options
+            month,
+            site_ids=ids,
+            keep_intervals=filt,
+            with_metadata=False,
+            **category_counts_options,
         )
         runs[name] = c_categories.site_verdicts(c).set_index("site_id")
     rows = []
     for name, v in runs.items():
+
         def conf(col):
             judged = v[col] != "not assessable"
             return 100 * (v[col] == "conformant").sum() / max(judged.sum(), 1)
 
-        rows.append({
-            "data": name,
-            "sites": len(v),
-            "median coverage %": 100 * v.coverage.median(),
-            "median voltage exposure %": 100 * v.voltage_exposure.median(),
-            "median non-conformance frequency %": 100 * v.nonconformance_frequency.median(),
-            "frequency: conformant sites %": conf("nonconformance_frequency_verdict"),
-            "required response: conformant sites %": conf("required_response_rate_verdict"),
-            "legacy: conformant sites %": conf("legacy_conformance_rate_verdict"),
-        })
+        rows.append(
+            {
+                "data": name,
+                "sites": len(v),
+                "median coverage %": 100 * v.coverage.median(),
+                "median voltage exposure %": 100 * v.voltage_exposure.median(),
+                "median non-conformance frequency %": 100
+                * v.nonconformance_frequency.median(),
+                "frequency: conformant sites %": conf(
+                    "nonconformance_frequency_verdict"
+                ),
+                "required response: conformant sites %": conf(
+                    "required_response_rate_verdict"
+                ),
+                "legacy: conformant sites %": conf("legacy_conformance_rate_verdict"),
+            }
+        )
     a = runs["full day"]
     b = runs["inverter awake only"].reindex(a.index)
     both = a.index[b.n_valid.notna().to_numpy()]
     a, b = a.loc[both], b.loc[both]
-    ratio = (b.nonconformance_frequency / a.nonconformance_frequency).replace([np.inf], np.nan)
+    ratio = (b.nonconformance_frequency / a.nonconformance_frequency).replace(
+        [np.inf], np.nan
+    )
     hidden = 1 - (b.fail_C + b.fail_D) / (a.fail_C + a.fail_D).replace(0, np.nan)
     return {
         "summary": pd.DataFrame(rows).round(1),
         "frequency_ratio": ratio.describe(percentiles=[0.25, 0.5, 0.75]).round(2),
-        "hidden_low_power_failures": (100 * hidden).describe(percentiles=[0.25, 0.5, 0.75]).round(1),
+        "hidden_low_power_failures": (100 * hidden)
+        .describe(percentiles=[0.25, 0.5, 0.75])
+        .round(1),
         "frequency_tags": pd.crosstab(
             a.nonconformance_frequency_verdict.rename("full day"),
             b.nonconformance_frequency_verdict.rename("inverter awake only"),

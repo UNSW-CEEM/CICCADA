@@ -129,7 +129,9 @@ def default_vw_tols(p_tol=None, v_tol=None):
     if p_tol is None:
         p_tol = CONFORMANCE["P_TOL_DEFAULT"]
     if v_tol is None:
-        v_tol = CONFORMANCE["V_TOL_DEFAULT"] if CONFORMANCE["APPLY_V_TOL_VWATT"] else 0.0
+        v_tol = (
+            CONFORMANCE["V_TOL_DEFAULT"] if CONFORMANCE["APPLY_V_TOL_VWATT"] else 0.0
+        )
     return float(p_tol), float(v_tol)
 
 
@@ -146,7 +148,11 @@ def vw_ceiling(v, s_rated, p_tol=None, v_tol=None):
     vx = v - dv
     v1, v2, p2 = _VW["V1"], _VW["V2"], _VW["P2"]
     with np.errstate(invalid="ignore"):
-        frac = np.where(vx <= v1, 1.0, np.where(vx < v2, 1.0 + (p2 - 1.0) * (vx - v1) / (v2 - v1), p2))
+        frac = np.where(
+            vx <= v1,
+            1.0,
+            np.where(vx < v2, 1.0 + (p2 - 1.0) * (vx - v1) / (v2 - v1), p2),
+        )
     return np.where(np.isnan(v), np.nan, (frac + p_tol) * s)
 
 
@@ -775,7 +781,9 @@ def vvar_band_sql(v_col, p_col, s_col, tol=_TOL, p_tol=0.0, v_tol=0.0):
     c_lo = f"({vvar_required_q_sql(v_lo, s_col)})"  # curve at V - dv
     floor = f"({q_floor_mag_sql(p_col, s_col, p_tol)})"
     t = f"{tol} * {s_col}"
-    q_min = f"CASE WHEN {c_hi} > 0 THEN least({c_hi}, {floor}) - {t} ELSE {c_hi} - {t} END"
+    q_min = (
+        f"CASE WHEN {c_hi} > 0 THEN least({c_hi}, {floor}) - {t} ELSE {c_hi} - {t} END"
+    )
     q_max = f"CASE WHEN {c_lo} < 0 THEN -least(-{c_lo}, {floor}) + {t} ELSE {c_lo} + {t} END"
     return q_min, q_max
 

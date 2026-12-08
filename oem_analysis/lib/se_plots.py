@@ -440,7 +440,9 @@ def plot_conformance_dashboard(measures, figsize=(12.5, 12.0)):
         # comparison of fleet sizes dressed up as a comparison of behaviour.
         share = key != "kvarh"
         col_max = float(np.nan_to_num(measures[key].max(), nan=0.0))
-        top = (col_max if col_max > 0 else 1.0) * 1.22 if share else None  # see plot_site_verdicts
+        top = (
+            (col_max if col_max > 0 else 1.0) * 1.22 if share else None
+        )  # see plot_site_verdicts
 
         for c, cohort in enumerate(cohorts):
             ax = axes[r][c]
@@ -645,12 +647,17 @@ def plot_site_verdicts(
     thr = (config.site_nonconf_threshold if config is not None else 0.10) * 100
     if denominator is None:
         denominator = (
-            ("strict failures / every valid interval"
-             if "frequency" in mode
-             else "reduced non-conformance = adverse + inactive + shortfall")
+            (
+                "strict failures / every valid interval"
+                if "frequency" in mode
+                else "reduced non-conformance = adverse + inactive + shortfall"
+            )
             if mode.startswith("Volt-VAr")
-            else ("P above the ceiling / every valid interval" if "frequency" in mode
-                  else "P above the ceiling")
+            else (
+                "P above the ceiling / every valid interval"
+                if "frequency" in mode
+                else "P above the ceiling"
+            )
         )
     fig.suptitle(
         f"{mode} site verdicts on the {thr:.0f}% rule ({denominator})",

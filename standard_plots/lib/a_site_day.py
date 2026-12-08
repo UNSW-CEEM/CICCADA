@@ -80,9 +80,9 @@ from shared.vvar_metrics import (  # noqa: E402
     LEGACY_FAILURES,
     MILESTONE3_FAILURES,
     conformance_metrics,
-    milestone3_band,
     failure_categories,
     metric_columns,
+    milestone3_band,
     score_intervals,
     zone_counts,
 )
@@ -302,16 +302,26 @@ def assess_voltvar(
         q_lo, q_hi = milestone3_band(sc.V, sc.P_kW, S, tol=tol)
     else:
         q_lo, q_hi = vvar_band(
-            sc.V, sc.P_kW, S, tol=tol,
-            p_tol=sc["p_tol_vvar"].iloc[0], v_tol=sc["v_tol"].iloc[0],
+            sc.V,
+            sc.P_kW,
+            S,
+            tol=tol,
+            p_tol=sc["p_tol_vvar"].iloc[0],
+            v_tol=sc["v_tol"].iloc[0],
         )
     a = pd.DataFrame(index=day.t)
     a["q_req"] = vvar_required_q_np(sc.V, S) / S * 100
     a["q_min_final"] = q_lo / S * 100
     a["q_max_final"] = q_hi / S * 100
     a["q"] = sc.Q_kvar / S * 100
-    for c in ("valid", "zone", "category", "legacy_category", "legacy_assessable",
-              "milestone3_category"):
+    for c in (
+        "valid",
+        "zone",
+        "category",
+        "legacy_category",
+        "legacy_assessable",
+        "milestone3_category",
+    ):
         a[c] = sc[c].to_numpy()
     new_fail = a.category.isin(failure_categories(fdef)).to_numpy()
     legacy_fail = a.legacy_category.isin(LEGACY_FAILURES).to_numpy()
@@ -321,8 +331,11 @@ def assess_voltvar(
         from shared.vvar_metrics import frequency_failure_categories
 
         counted = valid
-        fail = a.category.isin(frequency_failure_categories(
-            fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"])).to_numpy()
+        fail = a.category.isin(
+            frequency_failure_categories(
+                fdef, CONFORMANCE["FREQUENCY_FAILURE_DEFINITION"]
+            )
+        ).to_numpy()
     elif metric == "required_response_rate":
         counted = valid & ((zone == "A") | ((zone == "C") & new_fail))
         fail = new_fail
@@ -785,11 +798,13 @@ def _q_legend_room(ax, day: SiteDay, vv: pd.DataFrame, lo: float, hi: float) -> 
     so the legend sits below Q and the accepted band instead of on top of them.
     Returns the legend placement keywords.
     """
-    data = np.concatenate([
-        np.ravel(day.q_phase_pct.to_numpy(dtype=float)),
-        np.ravel(vv.q_min_final.to_numpy(dtype=float)),
-        np.ravel(vv.q_max_final.to_numpy(dtype=float)),
-    ])
+    data = np.concatenate(
+        [
+            np.ravel(day.q_phase_pct.to_numpy(dtype=float)),
+            np.ravel(vv.q_min_final.to_numpy(dtype=float)),
+            np.ravel(vv.q_max_final.to_numpy(dtype=float)),
+        ]
+    )
     d_lo = np.nanmin(data)
     # the free strip below the data must be Q_LEGEND_ROOM of the panel height
     need = Q_LEGEND_ROOM * (hi - d_lo) / (1 - Q_LEGEND_ROOM)
@@ -851,9 +866,11 @@ def panel_nc_voltwatt(ax, day: SiteDay, vw: pd.DataFrame):
     if "required" in vw and vw.required.notna().any():
         req = vw.required.astype(bool)
         _shade(ax, day.t, req, C.STATUS["conformant"], 0.10)
-        rr = (f"  ·  response required {int(req.sum())}  ·  required-response failures "
-              f"{n_fail}/{int(vw.rr_counted.astype(bool).sum())} "
-              f"(confirmed {int(vw.fail_confirmed.astype(bool).sum())})")
+        rr = (
+            f"  ·  response required {int(req.sum())}  ·  required-response failures "
+            f"{n_fail}/{int(vw.rr_counted.astype(bool).sum())} "
+            f"(confirmed {int(vw.fail_confirmed.astype(bool).sum())})"
+        )
     else:
         rr = "  ·  no GHI estimate: required response not shown"
     ax.text(

@@ -103,7 +103,11 @@ VV_LEGACY = [
 VW = [
     ("nonconformant", "Above ceiling", C.VOLTWATT_CATEGORY["nonconformant"]),
     ("conformant", "At or below ceiling", C.VOLTWATT_CATEGORY["conformant"]),
-    ("not_assessable", "Exposed, no response required or no estimate", C.STATUS["not_assessable"]),
+    (
+        "not_assessable",
+        "Exposed, no response required or no estimate",
+        C.STATUS["not_assessable"],
+    ),
     ("not_exposed", "Not exposed (ceiling ≥ 100%)", C.VOLTWATT_CATEGORY["not_exposed"]),
 ]
 SITES = [
@@ -459,10 +463,17 @@ def interval_categories(
     fail = w.nc_pct > 0
     if w.required.notna().any():
         req = w.required.fillna(False).astype(bool)
-        vw = np.where(~exposed, "not_exposed",
-                      np.where(fail, "nonconformant", np.where(req, "conformant", "not_assessable")))
+        vw = np.where(
+            ~exposed,
+            "not_exposed",
+            np.where(
+                fail, "nonconformant", np.where(req, "conformant", "not_assessable")
+            ),
+        )
     else:
-        vw = np.where(~exposed, "not_exposed", np.where(fail, "nonconformant", "conformant"))
+        vw = np.where(
+            ~exposed, "not_exposed", np.where(fail, "nonconformant", "conformant")
+        )
     return pd.DataFrame(
         {"vv": pts.category, "zone": pts.zone, "vw": vw, "date": pts.date},
         index=pts.index,

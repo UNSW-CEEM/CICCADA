@@ -459,7 +459,9 @@ def _aws_estimate(site_id: int, t0, t1) -> pd.DataFrame:
     from shared.ciccada_config import SAI, TABLES
 
     months = pd.period_range(t0, t1 - pd.Timedelta(seconds=1), freq="M")
-    part_sql = " OR ".join(f"(year_p = {m.year} AND month_p = {m.month})" for m in months)
+    part_sql = " OR ".join(
+        f"(year_p = {m.year} AND month_p = {m.month})" for m in months
+    )
     return aq(
         f"""
         SELECT t_stamp, uncurtailed_P AS P_pot_kw
@@ -491,10 +493,15 @@ def load_aws(site_id: int, date: str, with_estimate: bool = False):
             t = pd.to_datetime(est["t_stamp"])
             if t.dt.tz is not None:
                 t = t.dt.tz_convert("UTC").dt.tz_localize(None)
-            est = est.assign(t_aest=t + pd.Timedelta(hours=10)).drop_duplicates("t_aest")
+            est = est.assign(t_aest=t + pd.Timedelta(hours=10)).drop_duplicates(
+                "t_aest"
+            )
             out = out.drop(columns="P_pot_kw").merge(
-                est[["t_aest", "P_pot_kw"]], on="t_aest", how="left")[COLUMNS]
-        info["source"] += " + GHI estimate" if not est.empty else " (no GHI estimate for this day)"
+                est[["t_aest", "P_pot_kw"]], on="t_aest", how="left"
+            )[COLUMNS]
+        info["source"] += (
+            " + GHI estimate" if not est.empty else " (no GHI estimate for this day)"
+        )
     return out, info
 
 
@@ -667,7 +674,6 @@ def _milestone3_sql(tol: float) -> str:
     from shared.vvar_sql import milestone3_sql_category
 
     return milestone3_sql_category("V", "P", "Q", "S", tol)
-
 
 
 def find_examples(
@@ -1101,7 +1107,13 @@ def category_counts(
         ]
         + [
             f"count(*) FILTER (WHERE valid AND milestone3_category = '{c}') AS milestone3_{c}"
-            for c in ("adverse", "inactive", "significant_shortfall", "near_conformant", "surplus")
+            for c in (
+                "adverse",
+                "inactive",
+                "significant_shortfall",
+                "near_conformant",
+                "surplus",
+            )
         ]
         + lc
         + vc

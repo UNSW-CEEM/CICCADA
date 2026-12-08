@@ -51,6 +51,7 @@ No existing table is read for writing, altered or dropped.
 
 from ciccada_config import CONFORMANCE
 from pipeline_options import capacity_column
+from shared.vvar_sql import vvar_sql_categories, vvar_sql_columns, zone_count_sql
 from stage2_common import (
     TABLE_SUFFIX,
     WAREHOUSE,
@@ -60,9 +61,9 @@ from stage2_common import (
     temporal_cols,
 )
 
-from shared.vvar_sql import vvar_sql_categories, vvar_sql_columns, zone_count_sql
-
-TARGET = f"conformance_voltvar_zones{TABLE_SUFFIX}"  # _v2: old rules, FROZEN (do not rerun)
+TARGET = (
+    f"conformance_voltvar_zones{TABLE_SUFFIX}"  # _v2: old rules, FROZEN (do not rerun)
+)
 #: The same counts under the agreed rules (Q, P, V tolerances; band zones).
 #: _v2 and the originals are never written by an all-tolerances run.
 TARGET_ALL_TOLERANCES = "conformance_voltvar_zones_all_tolerances"
@@ -76,7 +77,12 @@ V_LO, V_HI = CONFORMANCE["VALID_V_OPEN"]
 
 # Keys first, partition columns last (positional INSERT).
 KEY_COLUMNS = [("site_id", "bigint"), ("day", "int"), ("day_night", "string")]
-TOL_COLUMNS = [("tol", "double"), ("p_tol_vvar", "double"), ("v_tol", "double"), ("zone_rule", "string")]
+TOL_COLUMNS = [
+    ("tol", "double"),
+    ("p_tol_vvar", "double"),
+    ("v_tol", "double"),
+    ("zone_rule", "string"),
+]
 LABEL_COLUMNS = [
     ("rating_basis", "string"),
     ("voltage_aggregation", "string"),
@@ -231,10 +237,22 @@ def _select_sql(
     """
 
 
-def _insert_sql(partitions, utc_start, utc_end, part_filter, exclude_flex=None,
-                target=TARGET, **options):
+def _insert_sql(
+    partitions,
+    utc_start,
+    utc_end,
+    part_filter,
+    exclude_flex=None,
+    target=TARGET,
+    **options,
+):
     return f"INSERT INTO {target}\n" + _select_sql(
-        partitions, utc_start, utc_end, part_filter, exclude_flex=exclude_flex, **options
+        partitions,
+        utc_start,
+        utc_end,
+        part_filter,
+        exclude_flex=exclude_flex,
+        **options,
     )
 
 
@@ -258,8 +276,9 @@ def run_months_voltvar_zones(
     )
 
 
-def preview_sql(year=2025, month=1, n_parts=8, part=0, exclude_flex=None, insert=True,
-                **run_options):
+def preview_sql(
+    year=2025, month=1, n_parts=8, part=0, exclude_flex=None, insert=True, **run_options
+):
     """Return the SQL for one slice WITHOUT running it. Read it first."""
     utc_start, utc_end, partitions = aest_month_window(year, month)
     build = _insert_sql if insert else _select_sql
@@ -318,14 +337,17 @@ def duplicate_key_sql(target=TARGET):
 def validate(aq, database, target=TARGET):
     inv = aq(invariant_sql(target), database=database)
     dup = aq(duplicate_key_sql(target), database=database)
-    print("Invariants per AEST month and tol (all counts except n_rows/n_sites MUST be 0):")
+    print(
+        "Invariants per AEST month and tol (all counts except n_rows/n_sites MUST be 0):"
+    )
     print(inv.to_string(index=False))
     print(f"\nDuplicate keys (MUST be 0): {int(dup['n_dupe_keys'].iloc[0])}")
     return inv, dup
 
 
-def legacy_parity_sql(year, month, target=TARGET,
-                      original="conformance_voltvar_v2_flex_included"):
+def legacy_parity_sql(
+    year, month, target=TARGET, original="conformance_voltvar_v2_flex_included"
+):
     """
     Checkpoint 5c: legacy buckets (tol 4%) vs the original Stage 2 table, one
     month, per site. Failures must match exactly. Denominators differ only by

@@ -50,10 +50,16 @@ def test_figures_and_coverage(setup):
     con, zc, m = setup
     alias = m.site_alias.iloc[0]
     day = cmp.best_day(con, CFG, alias, "2025-01")
-    df, info = cmp.site_frame(con, CFG, alias, day, pd.Timestamp(day) + pd.Timedelta(days=1))
-    assert set(df.columns) == {"t_aest", "V", "P_kw", "Q_kvar"} and info["rating_kva"] > 0
+    df, info = cmp.site_frame(
+        con, CFG, alias, day, pd.Timestamp(day) + pd.Timedelta(days=1)
+    )
+    assert (
+        set(df.columns) == {"t_aest", "V", "P_kw", "Q_kvar"} and info["rating_kva"] > 0
+    )
     assert cmp.plot_metric_comparison_day(df, info) is not None
     dfm, infom = cmp.site_frame(con, CFG, alias, "2025-01-01", "2025-02-01")
     assert cmp.plot_qv_metric_comparison(dfm, infom) is not None
     cov = cmp.oem_hourly_coverage(con, CFG)
-    assert cov.rows_pct_of_expected.max() > cov.rows_pct_of_expected.min()  # daylight-only fake data
+    assert (
+        cov.rows_pct_of_expected.max() > cov.rows_pct_of_expected.min()
+    )  # daylight-only fake data

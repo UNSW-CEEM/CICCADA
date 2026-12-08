@@ -457,7 +457,10 @@ def describe_conventions():
             "213 as-delivered / 106 flipped / 1,271 neither",
         ),
         ("reactive power: source convention", REACTIVE_POWER_SOURCE_CONVENTION),
-        ("reactive power: sign applied at ingest", f"{REACTIVE_POWER_SIGN:+.0f} (no change)"),
+        (
+            "reactive power: sign applied at ingest",
+            f"{REACTIVE_POWER_SIGN:+.0f} (no change)",
+        ),
         (
             "reactive power: analysis sign per phase type",
             f"single-phase {SINGLE_PHASE_CONVENTION:+.0f}, "

@@ -71,6 +71,7 @@ def _vw_rules_sql(v_scored, rating_col, p_tol, v_tol, zone_rule):
     ceiling = vw_ceiling_sql(v_scored, rating_col, p_tol, float(v_tol))
     return exposed, ceiling, p_tol
 
+
 # VW_V1 = 253.0
 
 VW_V1 = AS4777["VW"]["V1"]
@@ -190,7 +191,9 @@ def _insert_sql_basic(
     # Stabilise the floating-point site-average voltage before using the
     # strict AS/NZS 4777.2 Volt-Watt exposure boundary.
     v_scored = "round(V, 6)"
-    vw_exposed, ceiling, p_tol = _vw_rules_sql(v_scored, rating_col, p_tol, v_tol, zone_rule)
+    vw_exposed, ceiling, p_tol = _vw_rules_sql(
+        v_scored, rating_col, p_tol, v_tol, zone_rule
+    )
 
     return f"""
     INSERT INTO {target}
@@ -275,11 +278,15 @@ def _insert_sql_ghi(
 
     # Must use exactly the same stable voltage and exposure test as Basic.
     v_scored = "round(V, 6)"
-    vw_exposed, ceiling, p_tol = _vw_rules_sql(v_scored, rating_col, p_tol, v_tol, zone_rule)
+    vw_exposed, ceiling, p_tol = _vw_rules_sql(
+        v_scored, rating_col, p_tol, v_tol, zone_rule
+    )
     # Curtailment is a physical estimate: measured V, every interval above
     # 253 V (the whole 253-260 V ramp), limit = curve at the MEASURED V + P tol.
     # (With the _v2 defaults this is identical to the conformance ceiling.)
-    curt_exposed, curt_limit, _ = _vw_rules_sql(v_scored, rating_col, p_tol, 0.0, "voltage")
+    curt_exposed, curt_limit, _ = _vw_rules_sql(
+        v_scored, rating_col, p_tol, 0.0, "voltage"
+    )
     unc_pred = uncurtailed_partition_predicate(
         partitions,
         alias="a",
@@ -593,7 +600,8 @@ def validate_ghi(aq, database, target=TARGET_GHI, check_split=True):
                sum(CASE WHEN response_required_count + nonconformance_voltwattghi_count
                              - nonconformance_confirmed_count <> assessable_count
                         THEN 1 ELSE 0 END) AS denominator_identity_rows"""
-        if check_split else ""
+        if check_split
+        else ""
     )
     coh = aq(
         f"""

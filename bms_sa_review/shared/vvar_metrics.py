@@ -90,7 +90,9 @@ def frequency_failure_categories(failure_definition, frequency_failure_definitio
     """
     cats = list(failure_categories(failure_definition))
     if frequency_failure_definition:
-        cats += [c for c in failure_categories(frequency_failure_definition) if c not in cats]
+        cats += [
+            c for c in failure_categories(frequency_failure_definition) if c not in cats
+        ]
     return tuple(cats)
 
 
@@ -506,7 +508,9 @@ def conformance_metrics(
     Column names per metric: METRIC_COLUMNS / metric_columns().
     """
     fails = failure_categories(failure_definition)
-    ffails = frequency_failure_categories(failure_definition, frequency_failure_definition)
+    ffails = frequency_failure_categories(
+        failure_definition, frequency_failure_definition
+    )
     out = counts.copy()
     for z in ZONES:
         out[f"fail_{z}"] = out[[f"n_{z}_{c}" for c in fails]].sum(axis=1)
