@@ -8,7 +8,8 @@ so any plot function works with any source.
 
     load_synthetic(example)        CSV in standard_plots/ (no access needed)
     load_local(site_id, date)      local Solar Analytics store (%LOCALAPPDATA%/ciccada/ami_store)
-    load_aws(site_id, date)        Athena, solar_analytics_iceberg (needs `aws sso login --profile ciccada`)
+    load_aws(site_id, date)        Athena, solar_analytics_iceberg (needs `aws sso login --profile ciccada`);
+                                   with_estimate=True adds the GHI estimate (Volt-Watt required response)
     list_days(site_id, month, source)   rank a month's days for plotting (local or aws)
 
   Several days of one site (family B), same tidy frame:
@@ -448,12 +449,53 @@ def _aws_range(site_id: int, t0, t1):
     return df, _site_meta(meta, meta)
 
 
-def load_aws(site_id: int, date: str):
-    """PV circuits of one site for one AEST day from solar_analytics_iceberg.ts."""
-    df, meta = _aws_range(site_id, *_day_bounds_utc(date))
+def _aws_estimate(site_id: int, t0, t1) -> pd.DataFrame:
+    """
+    The Stage 1 GHI estimate of available PV power (uncurtailed_P, kW, site
+    total) for one site over UTC [t0, t1), from the all_uncurtailedpv table.
+    One small Athena query (partition-pruned on year_p / month_p).
+    """
+    from shared.aws_config import aq
+    from shared.ciccada_config import SAI, TABLES
+
+    months = pd.period_range(t0, t1 - pd.Timedelta(seconds=1), freq="M")
+    part_sql = " OR ".join(f"(year_p = {m.year} AND month_p = {m.month})" for m in months)
+    return aq(
+        f"""
+        SELECT t_stamp, uncurtailed_P AS P_pot_kw
+        FROM {TABLES["all_uncurtailedpv"]}
+        WHERE ({part_sql}) AND site_id = {int(site_id)}
+          AND t_stamp >= TIMESTAMP '{t0}' AND t_stamp < TIMESTAMP '{t1}'
+    """,
+        database=SAI,
+    )
+
+
+def load_aws(site_id: int, date: str, with_estimate: bool = False):
+    """
+    PV circuits of one site for one AEST day from solar_analytics_iceberg.ts.
+
+    with_estimate=True also loads the GHI estimate of available power
+    (P_pot_kw, one extra small Athena query). The Volt-Watt panels then show
+    the REQUIRED RESPONSE RATE view (intervals where the estimate is above the
+    ceiling) and curtailment; without it they can only show P vs the ceiling.
+    """
+    t0, t1 = _day_bounds_utc(date)
+    df, meta = _aws_range(site_id, t0, t1)
     if df.empty:
         raise ValueError(f"No telemetry for site {site_id} on {date}")
-    return _finish(df, meta, site_id, date, "AWS")
+    out, info = _finish(df, meta, site_id, date, "AWS")
+    if with_estimate:
+        est = _aws_estimate(site_id, t0, t1)
+        if not est.empty:
+            t = pd.to_datetime(est["t_stamp"])
+            if t.dt.tz is not None:
+                t = t.dt.tz_convert("UTC").dt.tz_localize(None)
+            est = est.assign(t_aest=t + pd.Timedelta(hours=10)).drop_duplicates("t_aest")
+            out = out.drop(columns="P_pot_kw").merge(
+                est[["t_aest", "P_pot_kw"]], on="t_aest", how="left")[COLUMNS]
+        info["source"] += " + GHI estimate" if not est.empty else " (no GHI estimate for this day)"
+    return out, info
 
 
 # =============================================================================

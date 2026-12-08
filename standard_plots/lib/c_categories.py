@@ -103,6 +103,7 @@ VV_LEGACY = [
 VW = [
     ("nonconformant", "Above ceiling", C.VOLTWATT_CATEGORY["nonconformant"]),
     ("conformant", "At or below ceiling", C.VOLTWATT_CATEGORY["conformant"]),
+    ("not_assessable", "Exposed, no response required or no estimate", C.STATUS["not_assessable"]),
     ("not_exposed", "Not exposed (ceiling ≥ 100%)", C.VOLTWATT_CATEGORY["not_exposed"]),
 ]
 SITES = [
@@ -451,9 +452,17 @@ def interval_categories(
     pts = qv_points(df, rating_kva, tol)
     day = prepare(df, rating_kva)
     w = assess_voltwatt(day).reindex(pts.index)
-    vw = np.where(
-        ~w.exposed, "not_exposed", np.where(w.nc_pct > 0, "nonconformant", "conformant")
-    )
+    # Without the GHI estimate: P vs the ceiling (maximum-output view). With it:
+    # exposed intervals that are neither required nor failing are "not_assessable"
+    # (required response rate view).
+    exposed = w.exposed.fillna(False).astype(bool)
+    fail = w.nc_pct > 0
+    if w.required.notna().any():
+        req = w.required.fillna(False).astype(bool)
+        vw = np.where(~exposed, "not_exposed",
+                      np.where(fail, "nonconformant", np.where(req, "conformant", "not_assessable")))
+    else:
+        vw = np.where(~exposed, "not_exposed", np.where(fail, "nonconformant", "conformant"))
     return pd.DataFrame(
         {"vv": pts.category, "zone": pts.zone, "vw": vw, "date": pts.date},
         index=pts.index,
