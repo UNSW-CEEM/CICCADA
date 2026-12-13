@@ -20,6 +20,7 @@ from sapn2022_workflow.config import (
     DAY_END,
     DAY_EXTRACTION_START,
     EVENT_DAYS,
+    GENERATE_RECONNECTION_SUMMARY,
     GENERATE_SITE_PLOTS,
     MAX_PV_SITE_NET_CIRCUITS,
     PHASE_A_CLUSTER_THRESHOLD_METHOD,
@@ -41,12 +42,15 @@ from sapn2022_workflow.reporting import (
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_LEVEL_VARIOUS_VOLTAGES_NAME,
+    SITE_RECONNECTION_SUMMARY_NAME,
+    SITE_RECONNECTION_SUMMARY_SCHEMA,
     add_disconnect_voltage_lists,
     add_overall_conformance_category,
     build_method_conformance_final_table,
     build_sapn_conformance_exclusions,
     build_sapn_site_conformance,
     build_site_conformance_tod_distribution,
+    build_site_reconnection_summary,
     write_sapn_threshold_distribution_plots,
 )
 from sapn2022_workflow.sapn_paths import (
@@ -122,6 +126,7 @@ phase_a_records = []
 site_conformance_rows = []
 site_conformance_timestamp_detail_rows = []
 site_conformance_time_distribution_rows = []
+site_reconnection_summary_rows = []
 excluded_day_rows = []
 skipped_sites = {
     "not_single_inverter": [],
@@ -259,6 +264,7 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         prepared_site_days,
         rated_capacity,
         cluster_threshold_method=PHASE_A_CLUSTER_THRESHOLD_METHOD,
+        retain_edge_details=GENERATE_RECONNECTION_SUMMARY,
     )
     site_threshold_rows.append(phase_a["site_thresholds"])
     site_level_various_voltage_rows.append(phase_a["site_level_various_voltages"])
@@ -478,6 +484,16 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         )
 
     conformance = site_conformance.to_dicts()[0]
+    if GENERATE_RECONNECTION_SUMMARY:
+        site_reconnection_summary_rows.append(
+            build_site_reconnection_summary(
+                site_id,
+                phase_a["site_day_edges"],
+                los_threshold=conformance["los_calculated_threshold_used"],
+                ov1_threshold=conformance["ov1_calculated_threshold_used"],
+            )
+        )
+
     if (
         GENERATE_SITE_PLOTS
         and conformance["overall_disconnect_supported_pass"] is not None
@@ -559,6 +575,11 @@ results = {
         if site_conformance_time_distribution_rows
         else pl.DataFrame(schema=SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA)
     ),
+    "site_reconnection_summary": (
+        pl.concat(site_reconnection_summary_rows, how="vertical")
+        if site_reconnection_summary_rows
+        else pl.DataFrame(schema=SITE_RECONNECTION_SUMMARY_SCHEMA)
+    ),
     "excluded_day_rows": excluded_day_rows,
     "skipped_sites": skipped_sites,
 }
@@ -582,6 +603,15 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         results["site_level_various_voltages"],
         results["phase_a_trip_attribution"],
     ).write_csv(CONFORMANCE_OUTPUT_DIR / SITE_LEVEL_VARIOUS_VOLTAGES_NAME)
+if GENERATE_RECONNECTION_SUMMARY:
+    results["site_reconnection_summary"].with_columns(
+        pl.format(
+            "[{}]",
+            pl.col("reconnection_times_seconds")
+            .list.eval(pl.element().cast(pl.Utf8))
+            .list.join(", "),
+        ).alias("reconnection_times_seconds")
+    ).write_csv(CONFORMANCE_OUTPUT_DIR / SITE_RECONNECTION_SUMMARY_NAME)
 site_conformance_final_table.write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_FINAL_TABLE_NAME,
 )
