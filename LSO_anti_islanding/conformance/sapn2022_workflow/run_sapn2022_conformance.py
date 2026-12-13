@@ -22,6 +22,7 @@ from sapn2022_workflow.config import (
     EVENT_DAYS,
     GENERATE_SITE_PLOTS,
     MAX_PV_SITE_NET_CIRCUITS,
+    PHASE_A_CLUSTER_THRESHOLD_METHOD,
     PLOT_NO_RESPONSIBLE_TIMESTAMP_DAYS,
     PRIMARY_PHASE_B_METHOD,
     SAVE_SITE_LEVEL_VARIOUS_VOLTAGES,
@@ -41,6 +42,7 @@ from sapn2022_workflow.reporting import (
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_LEVEL_VARIOUS_VOLTAGES_NAME,
     add_disconnect_voltage_lists,
+    add_overall_conformance_category,
     build_method_conformance_final_table,
     build_sapn_conformance_exclusions,
     build_sapn_site_conformance,
@@ -252,7 +254,12 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         for day_info in eligible_analysis_days
     ]
 
-    phase_a = run_phase_a_for_site(site_id, prepared_site_days, rated_capacity)
+    phase_a = run_phase_a_for_site(
+        site_id,
+        prepared_site_days,
+        rated_capacity,
+        cluster_threshold_method=PHASE_A_CLUSTER_THRESHOLD_METHOD,
+    )
     site_threshold_rows.append(phase_a["site_thresholds"])
     site_level_various_voltage_rows.append(phase_a["site_level_various_voltages"])
     if not phase_a["records"].is_empty():
@@ -294,6 +301,8 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
             pl.col("ov1_threshold_used").alias("ov1_calculated_threshold_used"),
             "los_lowest_disconnect_voltage",
             "ov1_lowest_disconnect_voltage",
+            "los_cluster_type",
+            "ov1_cluster_type",
             pl.col("los_responsible_count").alias("los_calculated_responsible_count"),
             pl.col("los_conformant_count").alias("los_calculated_conformant_count"),
             pl.col("los_conformance_pct").alias("los_calculated_conformance_pct"),
@@ -385,19 +394,7 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         on=["site_id", "threshold_method"],
         how="inner",
     )
-    site_conformance = site_conformance.with_columns(
-        pl.when(
-            pl.col("overall_disconnect_supported_pass").eq(True)
-            & pl.col("overall_calculated_pass").eq(True)
-        )
-        .then(pl.lit("conformant"))
-        .when(pl.col("overall_disconnect_supported_pass").eq(True))
-        .then(pl.lit("conformant_erratic"))
-        .when(pl.col("overall_disconnect_supported_pass").eq(False))
-        .then(pl.lit("non_conformant"))
-        .otherwise(pl.lit("unassessed"))
-        .alias("overall_conformance_category")
-    )
+    site_conformance = add_overall_conformance_category(site_conformance)
     site_conformance_rows.append(site_conformance)
 
     calculated_distribution = phase_b_calculated["site_conformance"].select(

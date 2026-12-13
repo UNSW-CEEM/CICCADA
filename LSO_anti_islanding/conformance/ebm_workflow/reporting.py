@@ -1,5 +1,6 @@
 """EBM-owned result-table construction and threshold reporting plots."""
 
+from math import isfinite
 from pathlib import Path
 
 import polars as pl
@@ -13,6 +14,7 @@ SITE_CONFORMANCE_FINAL_TABLE_NAME = "site_conformance_final_table.csv"
 SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME = "site_conformance_time_distribution.csv"
 SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME = "site_conformance_tod_distribution.csv"
 SITE_LEVEL_VARIOUS_VOLTAGES_NAME = "site_level_various_voltages.csv"
+SITE_RECONNECTION_SUMMARY_NAME = "reconnection_summary_times.csv"
 CONFORMANCE_EXCLUSIONS_NAME = "conformance_exclusions.csv"
 
 SITE_CONFORMANCE_SCHEMA = {
@@ -93,6 +95,12 @@ SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA = {
     "within_tolerance_negative_power_timestamp_count": pl.Int64,
     "positive_site_power_timestamp_count": pl.Int64,
     "zero_site_power_timestamp_count": pl.Int64,
+}
+
+SITE_RECONNECTION_SUMMARY_SCHEMA = {
+    "site_id": pl.Int64,
+    "reconnection_times_seconds": pl.List(pl.Float64),
+    "unresolved_event_count": pl.Int64,
 }
 
 CONFORMANCE_EXCLUSIONS_SCHEMA = {
@@ -471,6 +479,108 @@ def build_site_conformance_tod_distribution(timestamp_detail):
         .select(list(SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA))
         .cast(SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA, strict=False)
         .sort(["site_id", "time_of_day_bin"])
+    )
+
+
+def build_site_reconnection_summary(
+    site_id,
+    site_day_edges,
+    *,
+    los_threshold,
+    ov1_threshold,
+):
+    """Return one site's observed reconnection times in seconds and unresolved count.
+
+    Supply ``site_day_edges`` returned by Phase A and the calculated LOS/OV1
+    thresholds used for plotting. The existing edge flags are used directly.
+    A disconnection is eligible when either voltage is at or above its threshold
+    in the current or immediately previous reading.
+
+    Timing starts at the first reading at or after an eligible disconnection
+    where both voltages are below their thresholds, and ends at the first
+    detected reconnection. Later voltage excursions do not restart timing.
+    A new disconnection ends any unfinished event before starting the next one.
+    Eligible events without a clearance time or reconnection are unresolved;
+    ineligible disconnections and unpaired generation startups are excluded.
+
+    Each day is processed separately; events are never paired across days.
+    Inputs are not modified, and no files are read or written.
+    """
+    if any(
+        value is None or not isfinite(value) for value in (los_threshold, ov1_threshold)
+    ):
+        raise ValueError("Finite calculated LOS and OV1 thresholds are required.")
+
+    reconnection_times_seconds = []
+    unresolved_event_count = 0
+
+    for day_info in site_day_edges:
+        edge_frame = day_info["frame"]
+        if edge_frame.is_empty():
+            continue
+
+        observations = edge_frame.with_columns(
+            (
+                (pl.col("v10m_avg") >= los_threshold)
+                | (pl.col("vinst_max") >= ov1_threshold)
+            )
+            .fill_null(False)
+            .alias("_voltage_responsible"),
+            (
+                (pl.col("v10m_avg") < los_threshold)
+                & (pl.col("vinst_max") < ov1_threshold)
+            )
+            .fill_null(False)
+            .alias("_voltage_clear"),
+        ).select(
+            "local_tstamp",
+            "disconnect_edge",
+            "reconnect_edge",
+            "_voltage_clear",
+            (
+                pl.col("disconnect_edge")
+                & (
+                    pl.col("_voltage_responsible")
+                    | pl.col("_voltage_responsible").shift(1).fill_null(False)
+                )
+            ).alias("_eligible_disconnection"),
+        )
+
+        pending_event = False
+        clearance_timestamp = None
+        for row in observations.iter_rows(named=True):
+            if row["disconnect_edge"]:
+                if pending_event:
+                    unresolved_event_count += 1
+                pending_event = row["_eligible_disconnection"]
+                clearance_timestamp = None
+
+            if not pending_event:
+                continue
+
+            if clearance_timestamp is None and row["_voltage_clear"]:
+                clearance_timestamp = row["local_tstamp"]
+
+            if row["reconnect_edge"]:
+                if clearance_timestamp is None:
+                    unresolved_event_count += 1
+                else:
+                    reconnection_times_seconds.append(
+                        (row["local_tstamp"] - clearance_timestamp).total_seconds()
+                    )
+                pending_event = False
+                clearance_timestamp = None
+
+        if pending_event:
+            unresolved_event_count += 1
+
+    return pl.DataFrame(
+        {
+            "site_id": [site_id],
+            "reconnection_times_seconds": [reconnection_times_seconds],
+            "unresolved_event_count": [unresolved_event_count],
+        },
+        schema=SITE_RECONNECTION_SUMMARY_SCHEMA,
     )
 
 

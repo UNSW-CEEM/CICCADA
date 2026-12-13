@@ -26,6 +26,8 @@ def select_thresholds_for_conformance(
                 ).alias("ov1_threshold_used"),
                 "los_lowest_disconnect_voltage",
                 "ov1_lowest_disconnect_voltage",
+                "los_cluster_type",
+                "ov1_cluster_type",
             ]
         )
 
@@ -35,16 +37,12 @@ def select_thresholds_for_conformance(
             [
                 "site_id",
                 pl.lit(threshold_method, dtype=pl.Utf8).alias("threshold_method"),
-                pl.min_horizontal(
-                    pl.col("los_threshold"),
-                    pl.lit(258.0, dtype=pl.Float64),
-                ).alias("los_threshold_used"),
-                pl.min_horizontal(
-                    pl.col("ov1_threshold") - tau,
-                    pl.lit(265.0, dtype=pl.Float64),
-                ).alias("ov1_threshold_used"),
+                pl.col("los_threshold").alias("los_threshold_used"),
+                (pl.col("ov1_threshold") - tau).alias("ov1_threshold_used"),
                 "los_lowest_disconnect_voltage",
                 "ov1_lowest_disconnect_voltage",
+                "los_cluster_type",
+                "ov1_cluster_type",
             ]
         )
     if threshold_method == "default":
@@ -56,6 +54,8 @@ def select_thresholds_for_conformance(
                 pl.lit(265.0 - tau, dtype=pl.Float64).alias("ov1_threshold_used"),
                 "los_lowest_disconnect_voltage",
                 "ov1_lowest_disconnect_voltage",
+                "los_cluster_type",
+                "ov1_cluster_type",
             ]
         )
     raise KeyError(
@@ -393,6 +393,8 @@ def score_site_conformance(
             "ov1_threshold_used",
             "los_lowest_disconnect_voltage",
             "ov1_lowest_disconnect_voltage",
+            "los_cluster_type",
+            "ov1_cluster_type",
             "los_responsible_count",
             "los_conformant_count",
             "los_conformance_pct",
