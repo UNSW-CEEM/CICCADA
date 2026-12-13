@@ -24,12 +24,12 @@ def volt_var_interval_conformance(
 
     Positive reactive power is supplied; negative reactive power is absorbed.
     In the supply region, a timestamp conforms when measured reactive power is
-    at least ``Q_req - 4% of S``. 
-    In the absorption region, it conforms when the absorbed reactive-power 
+    at least ``Q_req - 4% of S``.
+    In the absorption region, it conforms when the absorbed reactive-power
     magnitude is at least ``abs(Q_req) - 4% of S``.
-    The deadband from 220 V through 240 V is not assessed. 
-    Below 207 V or above 258 V, a conformant response is reported as true 
-    and any other response is not assessed. 
+    The deadband from 220 V through 240 V is not assessed.
+    Below 207 V or above 258 V, a conformant response is reported as true
+    and any other response is not assessed.
     A timestamp is also not assessable (null) when active-power
     magnitude is below 20% of ``S`` or any required telemetry is missing.
     """
@@ -57,22 +57,16 @@ def volt_var_interval_conformance(
             .alias("vv_required_from_vv_curve"),
         )
         .with_columns(
-            pl.lit(None, dtype=pl.Float64).alias(
-                "vv_capability_from_min_cap_curve"
-            ),
+            pl.lit(None, dtype=pl.Float64).alias("vv_capability_from_min_cap_curve"),
             pl.col("vv_required_from_vv_curve").alias(
                 "vv_effective_required_reactive_power"
             ),
         )
         .with_columns(
             pl.when(pl.col("vv_required_from_vv_curve") > 0.0)
-            .then(
-                pl.col("vv_effective_required_reactive_power") - tolerance_var
-            )
+            .then(pl.col("vv_effective_required_reactive_power") - tolerance_var)
             .when(pl.col("vv_required_from_vv_curve") < 0.0)
-            .then(
-                pl.col("vv_effective_required_reactive_power") + tolerance_var
-            )
+            .then(pl.col("vv_effective_required_reactive_power") + tolerance_var)
             .otherwise(None)
             .alias("vv_required_reactive_power_with_tolerance")
         )
@@ -173,19 +167,13 @@ def volt_var_interval_conformance_with_min_cap_curve(
             .then(0.44 * capacity_va)
             .when(pl.col("grid_voltage") < 220.0)
             .then(
-                0.44
-                * capacity_va
-                * (220.0 - pl.col("grid_voltage"))
-                / (220.0 - 207.0)
+                0.44 * capacity_va * (220.0 - pl.col("grid_voltage")) / (220.0 - 207.0)
             )
             .when(pl.col("grid_voltage") <= 240.0)
             .then(0.0)
             .when(pl.col("grid_voltage") < 258.0)
             .then(
-                -0.60
-                * capacity_va
-                * (pl.col("grid_voltage") - 240.0)
-                / (258.0 - 240.0)
+                -0.60 * capacity_va * (pl.col("grid_voltage") - 240.0) / (258.0 - 240.0)
             )
             .otherwise(-0.60 * capacity_va)
             .alias("vv_required_from_vv_curve"),
@@ -198,10 +186,7 @@ def volt_var_interval_conformance_with_min_cap_curve(
             .when(pl.col("inverter_ac_real_power").abs() <= 0.80 * capacity_va)
             .then(0.75 * pl.col("inverter_ac_real_power").abs())
             .otherwise(
-                (
-                    capacity_va**2
-                    - pl.col("inverter_ac_real_power").abs().pow(2)
-                ).sqrt()
+                (capacity_va**2 - pl.col("inverter_ac_real_power").abs().pow(2)).sqrt()
             )
             .alias("vv_capability_from_min_cap_curve"),
         )
@@ -228,13 +213,9 @@ def volt_var_interval_conformance_with_min_cap_curve(
         )
         .with_columns(
             pl.when(pl.col("vv_required_from_vv_curve") > 0.0)
-            .then(
-                pl.col("vv_effective_required_reactive_power") - tolerance_var
-            )
+            .then(pl.col("vv_effective_required_reactive_power") - tolerance_var)
             .when(pl.col("vv_required_from_vv_curve") < 0.0)
-            .then(
-                pl.col("vv_effective_required_reactive_power") + tolerance_var
-            )
+            .then(pl.col("vv_effective_required_reactive_power") + tolerance_var)
             .otherwise(None)
             .alias("vv_required_reactive_power_with_tolerance")
         )
@@ -870,12 +851,10 @@ def combined_conformance_with_voltage_tolerance(
         system_apparent_power_kva,
     ).with_columns(
         (
-            volt_var_upper_voltage_results["vv_required_from_vv_curve"]
-            - tolerance_w
+            volt_var_upper_voltage_results["vv_required_from_vv_curve"] - tolerance_w
         ).alias("_vv_supply_required_reactive_power_with_tolerance"),
         (
-            volt_var_lower_voltage_results["vv_required_from_vv_curve"]
-            + tolerance_w
+            volt_var_lower_voltage_results["vv_required_from_vv_curve"] + tolerance_w
         ).alias("_vv_absorption_required_reactive_power_with_tolerance"),
     )
     scored_telemetry = scored_telemetry.with_columns(

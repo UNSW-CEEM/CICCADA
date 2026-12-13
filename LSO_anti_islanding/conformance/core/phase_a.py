@@ -52,10 +52,7 @@ def detect_edges(
                 & pl.col("is_disc")
                 & (pl.col("site_power_drop") >= p_step_strict)
                 & (pl.col("dt_next_s").shift(1) > 0)
-                & (
-                    pl.col("dt_next_s").shift(1)
-                    <= max_disconnect_edge_gap_seconds
-                )
+                & (pl.col("dt_next_s").shift(1) <= max_disconnect_edge_gap_seconds)
             )
             .fill_null(False)
             .alias("disconnect_edge"),
@@ -143,7 +140,7 @@ def classify_disconnects_as_los_or_ov1(
     los_hi_cap=260.3,
     attribution_method="grey_band",
     ov1_candidate_lo=258.0,
-    ov1_jump_min=2.0, # can be modified if you want to modify the OV jump
+    ov1_jump_min=2.0,  # can be modified if you want to modify the OV jump
 ):
     """Classify one day's disconnect edges and pair the next reconnect voltage."""
     if attribution_method not in {"grey_band", "edge_dynamics"}:
@@ -315,8 +312,7 @@ def learn_site_thresholds(
 
             clusters.append(remaining_values[winning_left:winning_right])
             remaining_values = (
-                remaining_values[:winning_left]
-                + remaining_values[winning_right:]
+                remaining_values[:winning_left] + remaining_values[winning_right:]
             )
 
         qualifying_clusters = [

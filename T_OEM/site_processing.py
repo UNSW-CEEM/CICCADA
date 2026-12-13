@@ -135,9 +135,7 @@ def _process_site_conformance(
             site_metadata["calc_capacity"],
             site_metadata["solar_coupling"],
             csip_export_limit_usable=csip_export_limit_usable,
-            vw_require_measured_above_threshold=(
-                vw_require_measured_above_threshold
-            ),
+            vw_require_measured_above_threshold=(vw_require_measured_above_threshold),
         )
     else:
         site_results = combined_conformance(
@@ -197,8 +195,7 @@ def run_site_conformance_batch(
     plot_day_limit: int | None = None,
     show_progress: bool = True,
 ) -> (
-    tuple[list[pl.DataFrame], int]
-    | tuple[list[pl.DataFrame], list[pl.DataFrame], int]
+    tuple[list[pl.DataFrame], int] | tuple[list[pl.DataFrame], list[pl.DataFrame], int]
 ):
     """Process independent sites concurrently and preserve their input order.
 
@@ -226,9 +223,9 @@ def run_site_conformance_batch(
             f"got {volt_var_method!r}"
         )
 
-    ordered_results: list[
-        tuple[pl.DataFrame, pl.DataFrame | None, int] | None
-    ] = [None] * len(site_rows)
+    ordered_results: list[tuple[pl.DataFrame, pl.DataFrame | None, int] | None] = [
+        None
+    ] * len(site_rows)
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         future_indexes = {
             executor.submit(
@@ -263,9 +260,7 @@ def run_site_conformance_batch(
     total_plot_count = sum(plot_count for _, _, plot_count in completed_results)
     if include_csip_filtered_summary:
         csip_filtered_summaries = [
-            summary
-            for _, summary, _ in completed_results
-            if summary is not None
+            summary for _, summary, _ in completed_results if summary is not None
         ]
         return summaries, csip_filtered_summaries, total_plot_count
     return summaries, total_plot_count
