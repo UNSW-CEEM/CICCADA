@@ -24,6 +24,8 @@ SITE_CONFORMANCE_SCHEMA = {
     "ov1_calculated_threshold_used": pl.Float64,
     "los_lowest_disconnect_voltage": pl.Float64,
     "ov1_lowest_disconnect_voltage": pl.Float64,
+    "los_cluster_type": pl.Utf8,
+    "ov1_cluster_type": pl.Utf8,
     "los_lowest_disconnect_threshold_used": pl.Float64,
     "ov1_lowest_disconnect_threshold_used": pl.Float64,
     "los_calculated_responsible_count": pl.Int64,
@@ -126,11 +128,15 @@ FINAL_TABLE_SCHEMA = {
     "Unassessed Sites": pl.UInt32,
     "Conformant Sites": pl.UInt32,
     "Conformant (Erratic) Sites": pl.UInt32,
+    "Non-Conformant (High Variability) Sites": pl.UInt32,
     "Non-Conformant Sites": pl.UInt32,
     "Total Conformant Sites": pl.UInt32,
+    "Total Non-Conformant Sites": pl.UInt32,
     "Conformant Percentage (% of Assessed)": pl.Float64,
     "Conformant (Erratic) Percentage (% of Assessed)": pl.Float64,
+    "Non-Conformant (High Variability) Percentage (% of Assessed)": pl.Float64,
     "Non-Conformant Percentage (% of Assessed)": pl.Float64,
+    "Total Non-Conformance Percentage (% of Assessed)": pl.Float64,
     "Total Conformance Percentage (% of Assessed)": pl.Float64,
 }
 
@@ -140,7 +146,7 @@ def build_site_conformance_table(
     phase_b_disconnect_supported,
     phase_b_lowest_disconnect,
 ):
-    """Combine the three Phase B cases into the EBM site-conformance schema."""
+    """Combine the three Phase B cases, giving multimodality category precedence."""
     calculated_source = phase_b_calculated["site_conformance"]
     disconnect_source = phase_b_disconnect_supported["site_conformance"]
     lowest_source = phase_b_lowest_disconnect["site_conformance"]
@@ -165,6 +171,8 @@ def build_site_conformance_table(
             pl.col("ov1_threshold_used").alias("ov1_calculated_threshold_used"),
             "los_lowest_disconnect_voltage",
             "ov1_lowest_disconnect_voltage",
+            "los_cluster_type",
+            "ov1_cluster_type",
             pl.col("los_responsible_count").alias("los_calculated_responsible_count"),
             pl.col("los_conformant_count").alias("los_calculated_conformant_count"),
             pl.col("los_conformance_pct").alias("los_calculated_conformance_pct"),
@@ -259,6 +267,11 @@ def build_site_conformance_table(
         )
         .with_columns(
             pl.when(
+                pl.col("los_cluster_type").eq("multimodal").fill_null(False)
+                | pl.col("ov1_cluster_type").eq("multimodal").fill_null(False)
+            )
+            .then(pl.lit("non_conformant_variability"))
+            .when(
                 pl.col("overall_disconnect_supported_pass").eq(True)
                 & pl.col("overall_calculated_pass").eq(True)
             )
@@ -623,25 +636,32 @@ def add_disconnect_voltage_lists(site_summary, phase_a_records):
 
 
 def build_method_conformance_final_table(site_conformance):
-    """Summarize assessed and conformant EBM sites for all three cases."""
+    """Summarize all three EBM cases with multimodal sites counted as non-conformant."""
     if site_conformance.is_empty():
         return pl.DataFrame(schema=FINAL_TABLE_SCHEMA)
 
+    high_variability = pl.col("los_cluster_type").eq("multimodal").fill_null(
+        False
+    ) | pl.col("ov1_cluster_type").eq("multimodal").fill_null(False)
+
     def case_summary(pass_column, case_name, *, split_erratic=False):
+        assessed = pl.col(pass_column).is_not_null()
+        passes = pl.col(pass_column).eq(True).fill_null(False)
+        high_variability_assessed = assessed & high_variability
+        conformant = assessed & passes & ~high_variability_assessed
         expressions = [
             pl.col("site_id").n_unique().alias("Eligible Sites After Filtering"),
-            pl.col(pass_column).is_not_null().sum().alias("Sites Assessed"),
-            pl.col(pass_column).is_null().sum().alias("Unassessed Sites"),
+            assessed.sum().alias("Sites Assessed"),
+            (~assessed).sum().alias("Unassessed Sites"),
         ]
         if split_erratic:
+            calculated_passes = (
+                pl.col("overall_calculated_pass").eq(True).fill_null(False)
+            )
             expressions.extend(
                 [
-                    pl.col("overall_conformance_category")
-                    .eq("conformant")
-                    .sum()
-                    .alias("Conformant Sites"),
-                    pl.col("overall_conformance_category")
-                    .eq("conformant_erratic")
+                    (conformant & calculated_passes).sum().alias("Conformant Sites"),
+                    (conformant & ~calculated_passes)
                     .sum()
                     .alias("Conformant (Erratic) Sites"),
                 ]
@@ -649,20 +669,19 @@ def build_method_conformance_final_table(site_conformance):
         else:
             expressions.extend(
                 [
-                    pl.col(pass_column)
-                    .eq(True)
-                    .fill_null(False)
-                    .sum()
-                    .alias("Conformant Sites"),
+                    conformant.sum().alias("Conformant Sites"),
                     pl.lit(0, dtype=pl.UInt32).alias("Conformant (Erratic) Sites"),
                 ]
             )
-        expressions.append(
-            pl.col(pass_column)
-            .eq(False)
-            .fill_null(False)
-            .sum()
-            .alias("Non-Conformant Sites")
+        expressions.extend(
+            [
+                high_variability_assessed.sum().alias(
+                    "Non-Conformant (High Variability) Sites"
+                ),
+                (assessed & ~passes & ~high_variability_assessed)
+                .sum()
+                .alias("Non-Conformant Sites"),
+            ]
         )
         return (
             site_conformance.group_by("threshold_method", maintain_order=True)
@@ -683,9 +702,15 @@ def build_method_conformance_final_table(site_conformance):
             ]
         )
         .with_columns(
-            (pl.col("Conformant Sites") + pl.col("Conformant (Erratic) Sites")).alias(
-                "Total Conformant Sites"
-            )
+            [
+                (
+                    pl.col("Conformant Sites") + pl.col("Conformant (Erratic) Sites")
+                ).alias("Total Conformant Sites"),
+                (
+                    pl.col("Non-Conformant Sites")
+                    + pl.col("Non-Conformant (High Variability) Sites")
+                ).alias("Total Non-Conformant Sites"),
+            ]
         )
         .with_columns(
             [
@@ -699,9 +724,23 @@ def build_method_conformance_final_table(site_conformance):
                 )
                 .round(2)
                 .alias("Conformant (Erratic) Percentage (% of Assessed)"),
+                (
+                    pl.col("Non-Conformant (High Variability) Sites")
+                    / pl.col("Sites Assessed")
+                    * 100.0
+                )
+                .round(2)
+                .alias("Non-Conformant (High Variability) Percentage (% of Assessed)"),
                 (pl.col("Non-Conformant Sites") / pl.col("Sites Assessed") * 100.0)
                 .round(2)
                 .alias("Non-Conformant Percentage (% of Assessed)"),
+                (
+                    pl.col("Total Non-Conformant Sites")
+                    / pl.col("Sites Assessed")
+                    * 100.0
+                )
+                .round(2)
+                .alias("Total Non-Conformance Percentage (% of Assessed)"),
                 (pl.col("Total Conformant Sites") / pl.col("Sites Assessed") * 100.0)
                 .round(2)
                 .alias("Total Conformance Percentage (% of Assessed)"),

@@ -255,6 +255,7 @@ def plot_site_conformance_day(
         "conformant": "Conformant",
         "conformant_erratic": "Conformant (erratic)",
         "non_conformant": "Non-conformant",
+        "non_conformant_variability": "Non-conformant (variability)",
         "unassessed": "Unassessed",
     }.get(overall_category, str(overall_category))
     if responsible_count:
