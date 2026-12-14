@@ -87,16 +87,12 @@ SITE_RECONNECTION_SUMMARY_SCHEMA = {
     "site_id": pl.Int64,
     "reconnection_times_seconds": pl.List(pl.Float64),
     "unresolved_event_count": pl.Int64,
-
     # 1: No qualifying reconnection detected before tracking ended.
-
     # 1a: Generation resumed, but the return increase was <5% of rated
     # capacity, or missing readings prevented measuring it.
     "unresolved_recovery_observed_count": pl.Int64,
-
     # 1b: No generation recovery was observed before tracking ended.
     "unresolved_no_recovery_observed_count": pl.Int64,
-
     # 2: Qualifying reconnection detected, but no observed voltage-clearance timestamp.
     "unresolved_no_voltage_clearance_count": pl.Int64,
 }
