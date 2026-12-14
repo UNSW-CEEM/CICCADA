@@ -241,15 +241,15 @@ def _tol_text(vv):
 def _band_label(tol, metric, vv=None):
     """Legend text for the accepted band, naming the tolerances it includes."""
     if metric == "milestone3_conformance_rate":
-        return f"Accepted band (curve ±{tol*100:.0f}%; {BAND_NOTE[metric]})"
-    tols = [f"Q ±{tol*100:.0f}%"]
+        return f"Accepted band (curve ±{tol * 100:.0f}%; {BAND_NOTE[metric]})"
+    tols = [f"Q ±{tol * 100:.0f}%"]
     if vv is not None:
         p_tol = vv.attrs.get("p_tol_vvar", 0.0)
         v_tol = vv.attrs.get("v_tol", 0.0)
         if p_tol:
-            tols.append(f"P ±{p_tol*100:.0f}%")
+            tols.append(f"P ±{p_tol * 100:.0f}%")
         if v_tol:
-            tols.append(f"V ±{v_tol*CONFORMANCE['V_NOMINAL']:.1f} V")
+            tols.append(f"V ±{v_tol * CONFORMANCE['V_NOMINAL']:.1f} V")
     return (
         f"Accepted band ({', '.join(tols)}; Fig. 2.1 at measured P, "
         "no relaxation above 80% P; wide band below 20% P)"
@@ -675,7 +675,7 @@ def panel_active_power(
             lw=0.9,
             ls=":",
             zorder=2,
-            label=f"{QCAP['P_MIN']*100:.0f}% gate (Fig. 2.1)",
+            label=f"{QCAP['P_MIN'] * 100:.0f}% gate (Fig. 2.1)",
         )
     ax.axhline(100, color=C.QUANTITY["S"], lw=0.7, zorder=2, label="100% rating")
     _lines(

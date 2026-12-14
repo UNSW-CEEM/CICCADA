@@ -199,7 +199,7 @@ def voltvar_interval_sql(
                s.is_three_phase,
                s.state
         FROM se_interval i
-        {contract.cohort_join_sql('i')}
+        {contract.cohort_join_sql("i")}
         WHERE {contract.cohort_where_sql(config)}
           AND i.P_kW IS NOT NULL
           AND i.Q_kvar IS NOT NULL
@@ -343,7 +343,7 @@ def legacy_voltvar_interval_sql(
                s.is_three_phase,
                s.state
         FROM se_interval i
-        {contract.cohort_join_sql('i')}
+        {contract.cohort_join_sql("i")}
         WHERE {contract.cohort_where_sql(config)}
           AND i.P_kW IS NOT NULL
           AND i.Q_kvar IS NOT NULL
@@ -390,7 +390,7 @@ def legacy_voltvar_interval_sql(
                   AND Q_kvar < 0
                   AND sqrt(power(Q_kvar, 2) + power(P_kW, 2)) >= empirical_limit
                  THEN 1 ELSE 0 END AS curtailment_eligible,
-            CASE WHEN V > {_A['VVAR']['V3']} THEN 1 ELSE 0 END AS exposed
+            CASE WHEN V > {_A["VVAR"]["V3"]} THEN 1 ELSE 0 END AS exposed
         FROM q_impact
     )
     SELECT * FROM classified
@@ -527,7 +527,7 @@ def voltvar_zone_counts(
                s.is_three_phase,
                s.state
         FROM se_interval i
-        {contract.cohort_join_sql('i')}
+        {contract.cohort_join_sql("i")}
         WHERE {contract.cohort_where_sql(config)}
     ),
     flagged AS (
@@ -536,12 +536,12 @@ def voltvar_zone_counts(
                 AND S > 0) AS valid
         FROM data
     ),
-    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', tol, p_tol_vvar, v_tol)} FROM flagged),
-    b AS (SELECT *, {vvar_sql_categories('Q', 'S', tol)} FROM a)
+    a AS (SELECT *, {vvar_sql_columns("V", "P", "Q", "S", tol, p_tol_vvar, v_tol)} FROM flagged),
+    b AS (SELECT *, {vvar_sql_categories("Q", "S", tol)} FROM a)
     SELECT site_alias, month,
            any_value(state)                AS state,
            any_value(is_three_phase)       AS is_three_phase,
-           {zone_count_sql('valid', 'day')},
+           {zone_count_sql("valid", "day")},
            count(*) FILTER (WHERE V IS NULL)                         AS n_missing_v,
            count(*) FILTER (WHERE V IS NOT NULL AND NOT (V > {v_lo} AND V < {v_hi}))
                                                                      AS n_v_out_of_range,
@@ -1560,7 +1560,7 @@ def voltwatt_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.DataFra
                    {rating} AS rating_capacity,
                    i.derating_active, s.is_three_phase, s.state
             FROM se_interval i
-            {contract.cohort_join_sql('i')}
+            {contract.cohort_join_sql("i")}
             WHERE {contract.cohort_where_sql(config)}
               AND i.P_kW IS NOT NULL AND {v} IS NOT NULL
         ),
@@ -1803,7 +1803,7 @@ def voltwatt_ghi_site_day(con: duckdb.DuckDBPyConnection, config=None) -> pd.Dat
                    {rating} AS rating_capacity,
                    s.is_three_phase, s.state
             FROM se_interval i
-            {contract.cohort_join_sql('i')}
+            {contract.cohort_join_sql("i")}
             WHERE {contract.cohort_where_sql(config)}
               AND i.P_kW IS NOT NULL AND {v} IS NOT NULL
         ),

@@ -768,7 +768,7 @@ def find_examples(
           USING (site_id)
         WHERE ts.n = c.n_pv AND c.n_pv IN (1, 3) AND m.ac_capacity_kw > 0
     ),
-    a AS (SELECT *, {_vvar_sql_columns(tol)}, {vw_max_p_sql('V', 'S')} AS p_max FROM j),
+    a AS (SELECT *, {_vvar_sql_columns(tol)}, {vw_max_p_sql("V", "S")} AS p_max FROM j),
     b AS (SELECT *, {_vvar_sql_categories(tol)} FROM a)
     SELECT site_id, CAST(t_aest AS DATE) AS date, any_value(n_pv) AS n_pv, any_value(S) AS rating_kw,
            round(max(V), 1) AS v_max,
@@ -1062,8 +1062,8 @@ def category_counts(
     from shared.as4777_curves import vw_ceiling_sql, vw_exposed_sql
 
     vw_case = f"""
-        CASE WHEN NOT {vw_exposed_sql('V', 'S', p_tol, rule=zone_rule)} THEN 'not_exposed'
-             WHEN P > {vw_ceiling_sql('V', 'S', p_tol)} THEN 'nonconformant'
+        CASE WHEN NOT {vw_exposed_sql("V", "S", p_tol, rule=zone_rule)} THEN 'not_exposed'
+             WHEN P > {vw_ceiling_sql("V", "S", p_tol)} THEN 'nonconformant'
              ELSE 'conformant' END"""
     zc = [
         f"count(*) FILTER (WHERE valid AND zone = '{z}' AND category = '{c}') AS n_{z}_{c}"
@@ -1141,7 +1141,7 @@ def category_counts(
         JOIN (SELECT site_id, any_value(ac_capacity_kw) AS S FROM read_parquet('{meta}') GROUP BY 1) m USING (site_id)
         WHERE c.n_pv IN {n_pv} {"AND (" + keep_intervals + ")" if keep_intervals else ""}
     ),
-    a AS (SELECT *, {_vvar_sql_columns(tol, p_tol_vvar, v_tol, zone_rule)}, {vw_max_p_sql('V', 'S')} AS p_max FROM j),
+    a AS (SELECT *, {_vvar_sql_columns(tol, p_tol_vvar, v_tol, zone_rule)}, {vw_max_p_sql("V", "S")} AS p_max FROM j),
     f AS (SELECT *, {_vvar_sql_categories(tol)}, {_milestone3_sql(tol)}, {vw_case} AS vw_cat FROM a)
     SELECT site_id, any_value(n_pv) AS n_pv,
            {cnt}
