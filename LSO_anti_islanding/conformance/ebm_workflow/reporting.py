@@ -103,6 +103,18 @@ SITE_RECONNECTION_SUMMARY_SCHEMA = {
     "site_id": pl.Int64,
     "reconnection_times_seconds": pl.List(pl.Float64),
     "unresolved_event_count": pl.Int64,
+
+    # 1: No qualifying reconnection detected before tracking ended.
+
+    # 1a: Generation resumed, but the return increase was <5% of rated
+    # capacity, or missing readings prevented measuring it.
+    "unresolved_recovery_observed_count": pl.Int64,
+
+    # 1b: No generation recovery was observed before tracking ended.
+    "unresolved_no_recovery_observed_count": pl.Int64,
+
+    # 2: Qualifying reconnection detected, but no observed voltage-clearance timestamp.
+    "unresolved_no_voltage_clearance_count": pl.Int64,
 }
 
 CONFORMANCE_EXCLUSIONS_SCHEMA = {
@@ -502,7 +514,7 @@ def build_site_reconnection_summary(
     los_threshold,
     ov1_threshold,
 ):
-    """Return one site's observed reconnection times in seconds and unresolved count.
+    """Return one site's reconnection times and mutually exclusive unresolved counts.
 
     Supply ``site_day_edges`` returned by Phase A and the calculated LOS/OV1
     thresholds used for plotting. The existing edge flags are used directly.
@@ -516,6 +528,12 @@ def build_site_reconnection_summary(
     Eligible events without a clearance time or reconnection are unresolved;
     ineligible disconnections and unpaired generation startups are excluded.
 
+    Unresolved events without a qualifying reconnection are split by whether
+    any reading left the disconnected state (1a: recovery observed; 1b: no
+    recovery observed). Null disconnected-state readings are not evidence of
+    recovery. A qualifying reconnection without an observed voltage-clearance
+    timestamp is category 2, regardless of whether voltage readings are missing.
+
     Each day is processed separately; events are never paired across days.
     Inputs are not modified, and no files are read or written.
     """
@@ -526,6 +544,9 @@ def build_site_reconnection_summary(
 
     reconnection_times_seconds = []
     unresolved_event_count = 0
+    unresolved_recovery_observed_count = 0
+    unresolved_no_recovery_observed_count = 0
+    unresolved_no_voltage_clearance_count = 0
 
     for day_info in site_day_edges:
         edge_frame = day_info["frame"]
@@ -547,6 +568,7 @@ def build_site_reconnection_summary(
             .alias("_voltage_clear"),
         ).select(
             "local_tstamp",
+            "is_disc",
             "disconnect_edge",
             "reconnect_edge",
             "_voltage_clear",
@@ -561,15 +583,24 @@ def build_site_reconnection_summary(
 
         pending_event = False
         clearance_timestamp = None
+        recovery_observed = False
         for row in observations.iter_rows(named=True):
             if row["disconnect_edge"]:
                 if pending_event:
                     unresolved_event_count += 1
+                    if recovery_observed:
+                        unresolved_recovery_observed_count += 1
+                    else:
+                        unresolved_no_recovery_observed_count += 1
                 pending_event = row["_eligible_disconnection"]
                 clearance_timestamp = None
+                recovery_observed = False
 
             if not pending_event:
                 continue
+
+            if row["is_disc"] is False:
+                recovery_observed = True
 
             if clearance_timestamp is None and row["_voltage_clear"]:
                 clearance_timestamp = row["local_tstamp"]
@@ -577,6 +608,7 @@ def build_site_reconnection_summary(
             if row["reconnect_edge"]:
                 if clearance_timestamp is None:
                     unresolved_event_count += 1
+                    unresolved_no_voltage_clearance_count += 1
                 else:
                     reconnection_times_seconds.append(
                         (row["local_tstamp"] - clearance_timestamp).total_seconds()
@@ -586,12 +618,23 @@ def build_site_reconnection_summary(
 
         if pending_event:
             unresolved_event_count += 1
+            if recovery_observed:
+                unresolved_recovery_observed_count += 1
+            else:
+                unresolved_no_recovery_observed_count += 1
 
     return pl.DataFrame(
         {
             "site_id": [site_id],
             "reconnection_times_seconds": [reconnection_times_seconds],
             "unresolved_event_count": [unresolved_event_count],
+            "unresolved_recovery_observed_count": [unresolved_recovery_observed_count],
+            "unresolved_no_recovery_observed_count": [
+                unresolved_no_recovery_observed_count
+            ],
+            "unresolved_no_voltage_clearance_count": [
+                unresolved_no_voltage_clearance_count
+            ],
         },
         schema=SITE_RECONNECTION_SUMMARY_SCHEMA,
     )

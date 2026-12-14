@@ -405,7 +405,7 @@ def run_phase_a_for_site(
     """Run Phase A for one site and produce thresholds plus voltage summaries.
 
     When requested, also return ``site_day_edges`` with the existing timestamp,
-    voltage and edge-flag columns for each non-empty prepared day.
+    voltage, disconnected-state and edge-flag columns for each non-empty day.
     """
     records_all = []
     site_day_edges = []
@@ -423,6 +423,7 @@ def run_phase_a_for_site(
                         "local_tstamp",
                         "v10m_avg",
                         "vinst_max",
+                        "is_disc",
                         "disconnect_edge",
                         "reconnect_edge",
                     ),
