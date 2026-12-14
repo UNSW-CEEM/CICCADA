@@ -237,7 +237,7 @@ def qv_axes(
         Patch(
             facecolor=C.REFERENCE["band"],
             alpha=0.25,
-            label=f"±{tol*100:.0f}% tolerance",
+            label=f"±{tol * 100:.0f}% tolerance",
         ),
     ]
     if cap:
@@ -247,7 +247,7 @@ def qv_axes(
                 [],
                 color=C.REFERENCE["threshold"],
                 ls="--",
-                label=f"Fig. 2.1 minimum, 20–60% P (−{QCAP['Q_FLAT']*100:.0f}%)",
+                label=f"Fig. 2.1 minimum, 20–60% P (−{QCAP['Q_FLAT'] * 100:.0f}%)",
             )
         )
     if window:
@@ -388,7 +388,7 @@ def plot_qv_scatter(
             marker="o",
             mfc="none",
             mec=C.STATUS["not_assessable"],
-            label=f"Low power, P < {QCAP['P_MIN']*100:.0f}% (zones C, D)",
+            label=f"Low power, P < {QCAP['P_MIN'] * 100:.0f}% (zones C, D)",
         )
     )
     if colour_by == "assessable":
