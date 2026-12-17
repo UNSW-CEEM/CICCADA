@@ -21,6 +21,7 @@ from __future__ import annotations
 import pandas
 
 from vv_vw_joint.lib import _paths
+from vv_vw_joint.lib.attribution import attribute_curtailment
 
 EXPOSURE_GROUPS = ("volt_var_only", "both_exposed", "neither")
 DAY_OUTCOMES = ("conformant", "non-conformant", "not exposed")
@@ -149,6 +150,31 @@ def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
             ],
         }
     )
+    if assessed_day["available_power"].notna().any():
+        split = attribute_curtailment(
+            assessed_day["available_power"].to_numpy(dtype=float),
+            assessed_day["circle_limit"].to_numpy(dtype=float),
+            assessed_day["volt_watt_cap"].to_numpy(dtype=float),
+            measured_active_power=assessed_day["active_power"].to_numpy(dtype=float),
+            circle_for_alone=assessed_day[
+                "circle_limit_required_reactive_power"
+            ].to_numpy(dtype=float),
+            rating=rating.to_numpy(dtype=float),
+        )
+        split.index = assessed_day.index
+        for label, column in (
+            ("curtailment required (%)", "joint_loss"),
+            ("  set by Volt-VAr, binding (%)", "binding_limit_volt_var_loss"),
+            ("  set by Volt-Watt, binding (%)", "binding_limit_volt_watt_loss"),
+            ("Volt-VAr alone (%)", "volt_var_alone_loss"),
+            ("Volt-Watt alone (%)", "volt_watt_alone_loss"),
+            ("over-curtailment, P below expected (%)", "over_curtailment"),
+            (
+                "should have curtailed, P above expected (%)",
+                "should_have_curtailed_but_did_not",
+            ),
+        ):
+            table[label] = _percent(split[column], rating).round(1)
     return table
 
 

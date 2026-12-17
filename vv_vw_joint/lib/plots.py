@@ -513,6 +513,38 @@ def plot_site_day_joint(
             "expected_active_power",
             "Expected P = min(available, circle, cap)",
         )
+        # The joint loss (available - expected P), coloured by the limit that
+        # sets P (binding limit, the headline attribution).
+        available_percent = percent("available_power")
+        expected_percent = percent("expected_active_power")
+        losing = (available_percent > expected_percent + 1e-9).fillna(False)
+        binding = joint["binding_limit"].astype(str)
+        volt_var_binds = losing & binding.isin(["circle", "circle_and_volt_watt"])
+        volt_watt_binds = losing & (binding == "volt_watt")
+        active_axis.fill_between(
+            time,
+            expected_percent,
+            available_percent,
+            where=volt_var_binds.to_numpy(),
+            step="mid",
+            facecolor=palette.MECHANISM["voltvar"],
+            alpha=0.35,
+            linewidth=0,
+            zorder=2,
+        )
+        active_axis.fill_between(
+            time,
+            expected_percent,
+            available_percent,
+            where=volt_watt_binds.to_numpy(),
+            step="mid",
+            facecolor=palette.MECHANISM["voltwatt"],
+            edgecolor=palette.MECHANISM["voltwatt"],
+            alpha=0.25,
+            hatch="\\\\",
+            linewidth=0,
+            zorder=2,
+        )
         extra = [
             Line2D(
                 [],
@@ -520,7 +552,19 @@ def plot_site_day_joint(
                 color=palette.QUANTITY["potential"],
                 linestyle="--",
                 label="Available power (estimate)",
-            )
+            ),
+            Patch(
+                facecolor=palette.MECHANISM["voltvar"],
+                alpha=0.35,
+                label="Curtailment required, set by the circle (Volt-VAr)",
+            ),
+            Patch(
+                facecolor=palette.MECHANISM["voltwatt"],
+                edgecolor=palette.MECHANISM["voltwatt"],
+                alpha=0.25,
+                hatch="\\\\",
+                label="Curtailment required, set by the Volt-Watt cap",
+            ),
         ]
     else:
         expected_column, expected_label = (

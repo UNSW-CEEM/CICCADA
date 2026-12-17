@@ -1,5 +1,5 @@
 """
-Month runs: load, assess and summarise in chunks of sites (notebook 02).
+Month runs: load, assess and summarise in chunks of sites (notebooks 02 and 04).
 ==============================================================================
 
 A full month at 5-minute resolution is too large to hold interval by interval
@@ -11,6 +11,12 @@ Outputs are written outside the repository, to
     %LOCALAPPDATA%/ciccada/vv_vw_joint/tables/
 with the month, the data source preset and the sample in the file name, so
 notebook 03 can read them back.
+
+With an available-power estimate (estimate_source, phase 3) the Volt-Watt
+required response rate becomes assessable, and the curtailment tables
+(lib/curtailment.py) are written too: site_curtailment (per site and month)
+and the curtailment columns of the site-day table. Runs with and without the
+estimate are saved under different names.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ import time
 
 import pandas
 
-from vv_vw_joint.lib import _paths, data, joint_state, summaries
+from vv_vw_joint.lib import _paths, curtailment, data, estimate, joint_state, summaries
 from vv_vw_joint.lib.settings import JointSettings
 
 
@@ -29,16 +35,24 @@ def _sample_label(sample: tuple[int, int] | None) -> str:
 
 
 def table_paths(
-    month: str, settings: JointSettings, sample: tuple[int, int] | None = None
+    month: str,
+    settings: JointSettings,
+    sample: tuple[int, int] | None = None,
+    estimate_source: str | None = None,
 ) -> dict:
-    """Where run_month writes (and notebook 03 reads) its tables."""
+    """Where run_month writes (and notebooks 03 and 04 read) its tables."""
     folder = _paths.output_directory("tables")
     stem = f"02_{month}_{settings.data_source}_{settings.rating_basis}_{_sample_label(sample)}"
     if settings.volt_var_band_power != "measured":
         stem += f"_band_at_{settings.volt_var_band_power}_power"
+    if settings.circle_reactive_power != "measured":
+        stem += f"_circle_{settings.circle_reactive_power}_reactive_power"
+    if estimate_source is not None:
+        stem += f"_estimate_{estimate_source}"
     return {
         "site_results": folder / f"{stem}_site_results.parquet",
         "site_days": folder / f"{stem}_site_days.parquet",
+        "site_curtailment": folder / f"{stem}_site_curtailment.parquet",
         "settings": folder / f"{stem}_settings.json",
     }
 
@@ -50,7 +64,7 @@ def run_month(
     chunks: int = 16,
     source: str = "local",
     save: bool = True,
-    available_power_estimate: pandas.DataFrame | None = None,
+    estimate_source: str | None = None,
     **loader_options,
 ) -> dict:
     """
@@ -59,13 +73,19 @@ def run_month(
     sample: (divisor, remainder) to run a reproducible subset (e.g. (8, 0) =
         one eighth of the sites); None = all sites.
     chunks: number of chunks the (sampled) sites are split into, to bound memory.
-    available_power_estimate: optional table (site_id, t_aest, available_power_estimate
-        in kW) joined to the intervals (phase 3); None before the estimate pull.
-    Returns {"site_results", "site_days", "chunk_log"} and, if save, writes
-    them to table_paths(...).
+    estimate_source: None (no estimate) or the name of a cached estimate
+        (estimate.DEFAULT_SOURCE = "stage1_ghi"; pull it first in notebook 04).
+        Read chunk by chunk for the chunk's sites only.
+    Returns {"site_results", "site_days", "chunk_log"} (+ "site_curtailment"
+    with an estimate) and, if save, writes them to table_paths(...).
     """
+    if estimate_source is not None and not estimate.is_cached(month, estimate_source):
+        raise FileNotFoundError(
+            f"No cached estimate '{estimate_source}' for {month}: pull it first "
+            "(notebook 04, section 1)."
+        )
     divisor, remainder = sample if sample is not None else (1, 0)
-    site_results, site_days, chunk_log = [], [], []
+    site_results, site_days, site_curtailments, chunk_log = [], [], [], []
     estimate_column = None
     for chunk in range(chunks):
         started = time.time()
@@ -83,19 +103,33 @@ def run_month(
                 }
             )
             continue
-        if available_power_estimate is not None:
+        coverage = None
+        if estimate_source is not None:
+            chunk_estimate = estimate.read_estimate(
+                month, intervals["site_id"].unique(), estimate_source
+            )
             intervals = intervals.merge(
-                available_power_estimate, on=["site_id", "t_aest"], how="left"
+                chunk_estimate, on=["site_id", "t_aest"], how="left"
             )
             estimate_column = "available_power_estimate"
+            coverage = float(intervals[estimate_column].notna().mean())
         assessed = joint_state.assess_intervals(intervals, settings, estimate_column)
         site_results.append(summaries.site_results(assessed))
-        site_days.append(summaries.site_day_table(assessed))
+        day_table = summaries.site_day_table(assessed)
+        if estimate_source is not None:
+            site_curtailments.append(curtailment.site_curtailment(assessed, settings))
+            day_table = day_table.merge(
+                curtailment.site_day_curtailment(assessed, settings),
+                on=["site_id", "day"],
+                how="left",
+            )
+        site_days.append(day_table)
         chunk_log.append(
             {
                 "chunk": chunk,
                 "sites": int(intervals["site_id"].nunique()),
                 "intervals": int(len(intervals)),
+                "estimate_coverage": coverage,
                 "seconds": round(time.time() - started, 1),
             }
         )
@@ -109,17 +143,28 @@ def run_month(
         else pandas.DataFrame(),
         "chunk_log": pandas.DataFrame(chunk_log),
     }
+    if estimate_source is not None:
+        output["site_curtailment"] = (
+            pandas.concat(site_curtailments, ignore_index=True)
+            if site_curtailments
+            else pandas.DataFrame()
+        )
     if save:
-        paths = table_paths(month, settings, sample)
+        paths = table_paths(month, settings, sample, estimate_source)
         paths["site_results"].parent.mkdir(parents=True, exist_ok=True)
         output["site_results"].to_parquet(paths["site_results"], index=False)
         output["site_days"].to_parquet(paths["site_days"], index=False)
+        if estimate_source is not None:
+            output["site_curtailment"].to_parquet(
+                paths["site_curtailment"], index=False
+            )
         paths["settings"].write_text(
             json.dumps(
                 {
                     "month": month,
                     "sample": sample,
                     "source": source,
+                    "estimate_source": estimate_source,
                     **settings.describe(),
                 },
                 indent=2,
@@ -131,20 +176,33 @@ def run_month(
 
 
 def read_month(
-    month: str, settings: JointSettings, sample: tuple[int, int] | None = None
+    month: str,
+    settings: JointSettings,
+    sample: tuple[int, int] | None = None,
+    estimate_source: str | None = None,
 ) -> dict:
-    """Read the tables run_month saved (raises FileNotFoundError if notebook 02 has not run)."""
-    paths = table_paths(month, settings, sample)
-    for path in (paths["site_results"], paths["site_days"]):
+    """
+    Read the tables run_month saved (raises FileNotFoundError if that run has
+    not been made: notebook 02, or notebook 04 with an estimate).
+    """
+    paths = table_paths(month, settings, sample, estimate_source)
+    needed = [paths["site_results"], paths["site_days"]]
+    if estimate_source is not None:
+        needed.append(paths["site_curtailment"])
+    for path in needed:
         if not path.exists():
             raise FileNotFoundError(
-                f"{path.name} not found: run notebook 02 with the same month, settings and sample."
+                f"{path.name} not found: run notebook 02 (or 04, with the estimate) "
+                "with the same month, settings, sample and estimate."
             )
-    return {
+    tables = {
         "site_results": pandas.read_parquet(paths["site_results"]),
         "site_days": pandas.read_parquet(paths["site_days"]),
         "paths": paths,
     }
+    if estimate_source is not None:
+        tables["site_curtailment"] = pandas.read_parquet(paths["site_curtailment"])
+    return tables
 
 
 def parity_with_category_counts(

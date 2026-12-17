@@ -19,7 +19,7 @@ The rules are not copied: curves, bands, zones and tolerances are imported from
 |---|---|---|
 | 1 | Joint requirement, attribution, tests, notebook 01 (no data) | built |
 | 2 | Per-interval states and flags, one month from the local store; notebooks 02 and 03 | built |
-| 3 | Curtailment, Jan 2025 (one bounded estimate pull, asked first); notebook 04 | planned |
+| 3 | Curtailment for one month (one bounded estimate pull, asked first); notebook 04 | built; the pull has not run yet |
 | 4 | Sites conformant to one mode only (both directions); notebook 05 | planned |
 | 0 | Reconciling the Volt-VAr curtailment figures (read-only); notebook 00 | planned |
 | 5 | Every Solar Analytics month from Athena (asked first): a separate Athena fleet notebook, same library | planned |
@@ -35,15 +35,18 @@ vv_vw_joint/
     attribution.py       curtailment split between the two modes
     reference_cases.py   xlsx examples, Table G.2, worked examples, voltage sweeps
     data.py              site-interval table: local store (built) and Athena (SQL only, not run)
+    estimate.py          available-power estimate: SQL, free size check, guarded pull, cache
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
     summaries.py         site results (conformance frequency, required response rate), site-day table
-    pipeline.py          month runs in chunks of sites; parity check with the earlier runs
+    pipeline.py          month runs in chunks of sites (with or without the estimate); parity check
+    curtailment.py       curtailment energy per site and site-day; fleet tables by method, balance, group
     explorer.py          candidate site-days, the day table (xlsx)
     plots.py             limits against voltage, 3-D operating surface, site-day joint panel
   notebooks/             orchestrators only (outputs stripped)
     01_joint_requirement_walkthrough.ipynb   rules, no data
     02_local_month_conformance.ipynb         one month, local store (fleet results, parity check)
     03_site_day_explorer.ipynb               group -> site -> day: every timestamp
+    04_month_curtailment.ipynb               estimate pull (asked first), curtailment by method, balance, groups
   tests/                 pytest, no data
   site_checks/           git-ignored: scripts that print site-level results
 ```
@@ -132,6 +135,26 @@ totals per 5-minute interval, whatever the source:
   on one month first.
 
 Export-limited sites are dropped as `exclude_export_limited_sites` says.
+
+### Available-power estimate (phase 3)
+
+The Stage 1 GHI estimate (`uncurtailed_P`, kW, site total) from Athena table
+`all_uncurtailedpv` (`TABLES` in `ciccada_config`), the table the standard plots
+read for one site. `lib/estimate.py`, in three steps so the cost is seen first:
+
+1. `estimate_sql(month, site_ids)`: the two UTC partitions an AEST month touches
+   (`year_p`, `month_p`), three columns, the local sites only.
+2. `estimate_scan_preview(month)`: free (Glue and S3 listings, no query); the
+   size of the partitions' files, an upper bound on the scan.
+3. `pull_estimate(month, site_ids, allow_athena=True)`: refuses without
+   `allow_athena=True`; writes `cache/estimate_<source>_<month>.parquet` chunk by
+   chunk; a cached month is never pulled again.
+
+Pluggable: `register_estimate_file(month, path, source)` adds any other estimate
+(`site_id`, `t_aest`, `available_power_estimate` in kW); runs pick it with
+`estimate_source=...`. Runs with an estimate are saved under their own names
+(`..._estimate_<source>`), with a `site_curtailment` table and curtailment
+columns in the site-day table (`lib/curtailment.py`).
 
 ## Settings and tolerances
 
