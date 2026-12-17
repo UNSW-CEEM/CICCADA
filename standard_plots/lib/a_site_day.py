@@ -215,11 +215,12 @@ BAND_NOTE = {
 }
 
 
-def _vw_ceiling_label():
-    """Legend text for the Volt-Watt ceiling, naming the tolerances it includes."""
+def _vw_ceiling_label(p_tol=None, v_tol=None):
+    """Legend text for the Volt-Watt ceiling, naming the tolerances it includes
+    (None: the ciccada_config defaults)."""
     from shared.as4777_curves import default_vw_tols
 
-    p_tol, v_tol = default_vw_tols()
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
     parts = [f"+ {p_tol * 100:.0f}% P tol."]
     if v_tol:
         parts.insert(0, f"curve at V − {v_tol * CONFORMANCE['V_NOMINAL']:.1f} V")
@@ -272,6 +273,8 @@ def assess_voltvar(
     metric: str | None = None,
     tol: float | None = None,
     failure_definition: str | None = None,
+    p_tol: float | None = None,
+    v_tol: float | None = None,
 ) -> pd.DataFrame:
     """
     Per interval, with the shared rules (bms_sa_review/shared): required Q, the
@@ -283,6 +286,9 @@ def assess_voltvar(
     metric: 'required_response_rate' (default), 'nonconformance_frequency' or
     'legacy_conformance_rate'. The band is the same for every metric except Milestone #3; the
     metric only decides which intervals count.
+
+    p_tol, v_tol: active power and voltage tolerances (fractions of S_rated and
+    of the nominal voltage). None (default): the ciccada_config defaults.
     """
     metric, tol, fdef = _options(metric, tol, failure_definition)
     S = day.rating_kva
@@ -297,7 +303,12 @@ def assess_voltvar(
         },
         index=day.t,
     )
-    sc = score_intervals(frame, tol=tol)
+    tolerance_options = {}
+    if p_tol is not None:
+        tolerance_options.update(p_tol=p_tol, apply_p_tol_vvar=True)
+    if v_tol is not None:
+        tolerance_options["v_tol"] = v_tol
+    sc = score_intervals(frame, tol=tol, **tolerance_options)
     if metric == "milestone3_conformance_rate":
         q_lo, q_hi = milestone3_band(sc.V, sc.P_kW, S, tol=tol)
     else:
@@ -415,12 +426,17 @@ def metric_summary(vv: pd.DataFrame) -> str:
     return line + "\n" + line2
 
 
-def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
+def assess_voltwatt(
+    day: SiteDay, p_tol: float | None = None, v_tol: float | None = None
+) -> pd.DataFrame:
     """
     Volt-Watt curve, ceiling (curve at V - V tol, + P tol), exposure (ceiling
     below 100%, or V > 253 V under the 'voltage' zone rule) and NC above the
     ceiling, in % of rating. Volt-Watt is a cap: any P at or below the ceiling is permitted,
     so the "band" drawn is the tolerance between the curve and the ceiling.
+
+    p_tol, v_tol: active power and voltage tolerances (fractions of S_rated and
+    of the nominal voltage). None (default): the ciccada_config defaults.
     """
     S = day.rating_kva
     curve = (
@@ -430,11 +446,16 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
         / S
         * 100
     )
-    from shared.as4777_curves import vw_ceiling, vw_exposed
+    from shared.as4777_curves import default_vw_tols, vw_ceiling, vw_exposed
 
+    p_tol, v_tol = default_vw_tols(p_tol, v_tol)
     v = day.v.to_numpy(dtype=float)
-    ceil = pd.Series(vw_ceiling(v, S) / S * 100, index=day.t)
-    exposed = pd.Series(vw_exposed(v, S), index=day.t).fillna(False).astype(bool)
+    ceil = pd.Series(vw_ceiling(v, S, p_tol, v_tol) / S * 100, index=day.t)
+    exposed = (
+        pd.Series(vw_exposed(v, S, p_tol, v_tol), index=day.t)
+        .fillna(False)
+        .astype(bool)
+    )
     nc = np.where(exposed, np.maximum(0.0, day.p_pct - ceil), 0.0)
     a = pd.DataFrame(
         {"curve": curve, "ceiling": ceil, "exposed": exposed, "nc_pct": nc}, index=day.t
@@ -454,13 +475,14 @@ def assess_voltwatt(day: SiteDay) -> pd.DataFrame:
     if day.p_pot_pct is not None:
         # Curtailment (measured V): every interval above 253 V, against the
         # curve at the measured V + P tol (not the tolerance-widened ceiling).
-        limit = vw_ceiling(v, S, v_tol=0.0) / S * 100
+        limit = vw_ceiling(v, S, p_tol, v_tol=0.0) / S * 100
         above = (day.v > VW["V1"]).fillna(False).to_numpy()
         a["curtailed_pct"] = np.where(
             above & (day.p_pct.to_numpy() <= limit),
             np.maximum(0.0, day.p_pot_pct - day.p_pct),
             0.0,
         )
+    a.attrs.update(p_tol=p_tol, v_tol=v_tol)
     return a
 
 
@@ -629,7 +651,7 @@ def panel_active_power(
                 alpha=0.25,
                 edgecolor=C.REFERENCE["required"],
                 ls="--",
-                label=_vw_ceiling_label(),
+                label=_vw_ceiling_label(vw.attrs.get("p_tol"), vw.attrs.get("v_tol")),
             ),
             Line2D(
                 [],

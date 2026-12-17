@@ -1,0 +1,353 @@
+"""
+Site-level results from the per-interval states (joint_state.assess_intervals).
+==============================================================================
+
+Volt-VAr: the shared metrics (bms_sa_review/shared/vvar_metrics: zone_counts
+and conformance_metrics), unchanged:
+    required response rate (DEFAULT metric, decided 17 Dec 2026), reported as
+        before: the share of required-response intervals that fail
+        (required_response_nonconformance_rate); conformant if <= 10%;
+    conformance_frequency = 1 - non-conformance frequency (second metric),
+        conformant if >= 90% (the same boundary as non-conformance <= 10%).
+
+Volt-Watt (two-metric glossary, 5 Dec 2026):
+    non-conformance frequency = P above the ceiling / every valid interval,
+        reported as conformance frequency = 1 - that (>= 90%: conformant);
+        not assessable below 288 valid intervals.
+    required response rate (a FAILURE share, as for Volt-VAr):
+        failures (confirmed + measured-only) /
+        (intervals with the estimate above the ceiling + measured-only failures);
+        not assessable below 10 intervals with the estimate above the ceiling.
+        Needs the estimate, so it is "not assessable" before phase 3.
+
+Site-day groups for the explorer (notebook 03):
+    volt_var_only   the day has zone A intervals and no Volt-Watt exposed interval
+    both_exposed    the day has Volt-Watt exposed intervals (above the tolerant
+                    Volt-Watt start, which is always inside Volt-VAr's range)
+    neither         neither
+"""
+
+from __future__ import annotations
+
+import numpy
+import pandas
+from shared.ciccada_config import CONFORMANCE
+from shared.vvar_metrics import conformance_metrics, expected_intervals, zone_counts
+
+from vv_vw_joint.lib import _paths  # noqa: F401  (puts bms_sa_review on sys.path)
+
+DEFAULT_METRIC = "required_response_rate"
+SITE_THRESHOLD = 0.10  # share of failures (10% rule) = conformance of at least 90%
+VOLT_WATT_MINIMUM_RESPONSE_REQUIRED = CONFORMANCE["VW_MIN_RESPONSE_REQUIRED_INTERVALS"]
+FREQUENCY_MINIMUM_VALID_INTERVALS = CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"]
+
+FLAG_COLUMNS = (
+    "volt_watt_changed_volt_var_band",
+    "volt_var_conformant_if_volt_watt_had_acted",
+    "trip_suspect",
+    "off_after_trip",
+    "ramp_after_trip",
+    "active_power_priority_suspect",
+)
+
+
+def band_power(assessed: pandas.DataFrame, choice: str | None = None) -> str:
+    """
+    Which active power the Volt-VAr results use: the explicit choice, else the
+    settings recorded on the assessed table (settings.volt_var_band_power),
+    else "measured".
+    """
+    if choice is not None:
+        return choice
+    if "volt_var_band_power" in assessed.columns and len(assessed):
+        return str(assessed["volt_var_band_power"].iloc[0])
+    return "measured"
+
+
+def volt_var_columns(choice: str) -> dict:
+    """Zone, category and state columns for "measured" or "expected" active power."""
+    if choice == "measured":
+        return {
+            "zone": "volt_var_zone",
+            "category": "volt_var_category",
+            "state": "volt_var_state",
+        }
+    if choice == "expected":
+        return {
+            "zone": "volt_var_zone_at_expected_power",
+            "category": "volt_var_category_at_expected_power",
+            "state": "volt_var_state_at_expected_power",
+        }
+    raise ValueError(f"band power must be 'measured' or 'expected', got {choice!r}")
+
+
+def _verdict(failure_share, assessable):
+    verdict = numpy.where(
+        failure_share <= SITE_THRESHOLD, "conformant", "non-conformant"
+    )
+    return numpy.where(assessable, verdict, "not assessable")
+
+
+def volt_var_site_results(
+    assessed: pandas.DataFrame,
+    by=("site_id", "month"),
+    failure_definition=None,
+    volt_var_band_power: str | None = None,
+) -> pandas.DataFrame:
+    """
+    Volt-VAr counts and metrics per group (shared zone_counts + conformance_metrics),
+    plus conformance_frequency and its verdict.
+    volt_var_band_power: "measured" (default) or "expected" (zone and band read at
+    what P should be given Volt-Watt); None = the settings recorded on `assessed`.
+    """
+    choice = band_power(assessed, volt_var_band_power)
+    columns = volt_var_columns(choice)
+    scored = assessed.drop(
+        columns=[c for c in ("zone", "category") if c in assessed.columns]
+    ).rename(columns={columns["zone"]: "zone", columns["category"]: "category"})
+    scored = scored.assign(
+        missing_v=scored["voltage"].isna() | ~scored["all_circuits_present"],
+        v_out_of_range=False,
+        missing_p=scored["active_power"].isna(),
+        missing_q=scored["reactive_power"].isna(),
+        missing_rating=scored["rating"].isna() | ~(scored["rating"] > 0),
+    )
+    counts = zone_counts(scored, by=list(by), day_col="day")
+    if "month" in by:
+        counts["n_expected"] = [
+            expected_intervals(*map(int, month.split("-"))) for month in counts["month"]
+        ]
+    results = conformance_metrics(
+        counts,
+        failure_definition=failure_definition
+        or CONFORMANCE["FAILURE_DEFINITION_DEFAULT"],
+    )
+    results["conformance_frequency"] = 1.0 - results["nonconformance_frequency"]
+    results["conformance_frequency_verdict"] = results[
+        "nonconformance_frequency_verdict"
+    ]
+    results["volt_var_band_power"] = choice
+    return results
+
+
+def volt_watt_site_results(
+    assessed: pandas.DataFrame, by=("site_id", "month")
+) -> pandas.DataFrame:
+    """Volt-Watt counts, conformance frequency and required response rate per group."""
+    by = list(by)
+    valid = assessed.loc[assessed["valid"]]
+    counts = valid.groupby(by)["volt_watt_state"].value_counts().unstack(fill_value=0)
+    for state in (
+        "not_exposed",
+        "not_required",
+        "unknown",
+        "conformant",
+        "nonconformant_confirmed",
+        "nonconformant_measured_only",
+    ):
+        if state not in counts.columns:
+            counts[state] = 0
+    counts = counts.add_prefix("n_volt_watt_")
+    counts["n_valid"] = valid.groupby(by).size()
+    counts = counts.reset_index()
+
+    failures = (
+        counts["n_volt_watt_nonconformant_confirmed"]
+        + counts["n_volt_watt_nonconformant_measured_only"]
+    )
+    counts["n_volt_watt_exposed"] = (
+        counts["n_valid"] - counts["n_volt_watt_not_exposed"]
+    )
+    counts["n_volt_watt_response_required"] = (
+        counts["n_volt_watt_conformant"] + counts["n_volt_watt_nonconformant_confirmed"]
+    )
+    frequency_assessable = counts["n_valid"] >= FREQUENCY_MINIMUM_VALID_INTERVALS
+    nonconformance_frequency = failures / counts["n_valid"].where(counts["n_valid"] > 0)
+    counts["volt_watt_nonconformance_frequency"] = nonconformance_frequency
+    counts["volt_watt_conformance_frequency"] = 1.0 - nonconformance_frequency
+    counts["volt_watt_conformance_frequency_verdict"] = _verdict(
+        nonconformance_frequency, frequency_assessable
+    )
+
+    denominator = (
+        counts["n_volt_watt_response_required"]
+        + counts["n_volt_watt_nonconformant_measured_only"]
+    )
+    required_assessable = (
+        counts["n_volt_watt_response_required"] >= VOLT_WATT_MINIMUM_RESPONSE_REQUIRED
+    )
+    rate = failures / denominator.where(denominator > 0)
+    counts["volt_watt_required_response_rate"] = rate.where(required_assessable)
+    counts["volt_watt_required_response_rate_verdict"] = _verdict(
+        rate.fillna(1.0), required_assessable
+    )
+    return counts
+
+
+def flag_counts(
+    assessed: pandas.DataFrame, by=("site_id", "month")
+) -> pandas.DataFrame:
+    """Number of intervals with each flag, per group (valid intervals only)."""
+    valid = assessed.loc[assessed["valid"]]
+    counts = valid.groupby(list(by))[list(FLAG_COLUMNS)].sum().add_prefix("n_")
+    return counts.reset_index()
+
+
+def site_results(
+    assessed: pandas.DataFrame,
+    by=("site_id", "month"),
+    volt_var_band_power: str | None = None,
+) -> pandas.DataFrame:
+    """Volt-VAr, Volt-Watt and flag results side by side, one row per group."""
+    volt_var = volt_var_site_results(
+        assessed, by, volt_var_band_power=volt_var_band_power
+    )
+    volt_var_keep = list(by) + [
+        "n_valid",
+        "n_A",
+        "n_days_A",
+        "voltage_exposure",
+        "conformance_frequency",
+        "conformance_frequency_verdict",
+        "nonconformance_frequency",
+        "nonconformance_frequency_verdict",
+        "required_response_nonconformance_rate",
+        "required_response_rate_verdict",
+        "volt_var_band_power",
+    ]
+    volt_var = volt_var[
+        [column for column in volt_var_keep if column in volt_var.columns]
+    ]
+    volt_var = volt_var.rename(
+        columns={
+            column: f"volt_var_{column}"
+            for column in volt_var.columns
+            if column not in by and column not in ("n_valid", "volt_var_band_power")
+        }
+    )
+    volt_watt = volt_watt_site_results(assessed, by).drop(columns=["n_valid"])
+    flags = flag_counts(assessed, by)
+    cohort = assessed.groupby(list(by))["cohort"].first().reset_index()
+    return (
+        volt_var.merge(volt_watt, on=list(by), how="left")
+        .merge(flags, on=list(by), how="left")
+        .merge(cohort, on=list(by), how="left")
+    )
+
+
+def site_day_table(
+    assessed: pandas.DataFrame, volt_var_band_power: str | None = None
+) -> pandas.DataFrame:
+    """
+    One row per site and day, for choosing examples in notebook 03:
+    exposure group, interval counts, each mode's day outcome and the flags.
+
+    Day outcomes (for picking examples only, not a metric):
+      Volt-VAr:  share of zone A intervals outside the band (any category) <= 10% -> conformant
+      Volt-Watt: share of exposed intervals above the ceiling <= 10% -> conformant
+    """
+    columns = volt_var_columns(band_power(assessed, volt_var_band_power))
+    valid = assessed.loc[assessed["valid"]].copy()
+    valid["zone_a"] = valid[columns["zone"]] == "A"
+    valid["zone_a_failure"] = valid["zone_a"] & (
+        valid[columns["state"]] == "nonconformant"
+    )
+    valid["volt_watt_exposed_interval"] = valid["volt_watt_state"] != "not_exposed"
+    valid["volt_watt_failure"] = valid["volt_watt_state"].isin(
+        ["nonconformant_confirmed", "nonconformant_measured_only"]
+    )
+    grouped = valid.groupby(["site_id", "day"])
+    table = grouped.agg(
+        cohort=("cohort", "first"),
+        n_valid=("valid", "size"),
+        n_zone_a=("zone_a", "sum"),
+        n_zone_a_failures=("zone_a_failure", "sum"),
+        n_volt_watt_exposed=("volt_watt_exposed_interval", "sum"),
+        n_volt_watt_failures=("volt_watt_failure", "sum"),
+        maximum_voltage=("voltage", "max"),
+        **{f"n_{flag}": (flag, "sum") for flag in FLAG_COLUMNS},
+    ).reset_index()
+    table["exposure_group"] = numpy.select(
+        [table["n_volt_watt_exposed"] > 0, table["n_zone_a"] > 0],
+        ["both_exposed", "volt_var_only"],
+        default="neither",
+    )
+    volt_var_share = table["n_zone_a_failures"] / table["n_zone_a"].where(
+        table["n_zone_a"] > 0
+    )
+    volt_watt_share = table["n_volt_watt_failures"] / table[
+        "n_volt_watt_exposed"
+    ].where(table["n_volt_watt_exposed"] > 0)
+    table["volt_var_day_outcome"] = numpy.where(
+        table["n_zone_a"] > 0,
+        numpy.where(volt_var_share <= SITE_THRESHOLD, "conformant", "non-conformant"),
+        "not exposed",
+    )
+    table["volt_watt_day_outcome"] = numpy.where(
+        table["n_volt_watt_exposed"] > 0,
+        numpy.where(volt_watt_share <= SITE_THRESHOLD, "conformant", "non-conformant"),
+        "not exposed",
+    )
+    return table
+
+
+def fleet_summary(site_table: pandas.DataFrame) -> pandas.DataFrame:
+    """
+    Share of assessable sites conformant for each metric (one row per metric).
+    Required response rate first (default metric).
+    """
+    metrics = [
+        (
+            "Volt-VAr",
+            "required response rate (default)",
+            "volt_var_required_response_rate_verdict",
+        ),
+        ("Volt-VAr", "conformance frequency", "volt_var_conformance_frequency_verdict"),
+        (
+            "Volt-Watt",
+            "required response rate (default; needs the estimate)",
+            "volt_watt_required_response_rate_verdict",
+        ),
+        (
+            "Volt-Watt",
+            "conformance frequency",
+            "volt_watt_conformance_frequency_verdict",
+        ),
+    ]
+    rows = []
+    for mode, metric, column in metrics:
+        verdicts = site_table[column].value_counts()
+        assessable = int(
+            verdicts.get("conformant", 0) + verdicts.get("non-conformant", 0)
+        )
+        rows.append(
+            {
+                "mode": mode,
+                "metric": metric,
+                "sites": int(len(site_table)),
+                "assessable_sites": assessable,
+                "conformant_sites": int(verdicts.get("conformant", 0)),
+                "share_of_assessable_sites_conformant": (
+                    verdicts.get("conformant", 0) / assessable
+                )
+                if assessable
+                else numpy.nan,
+            }
+        )
+    return pandas.DataFrame(rows)
+
+
+def verdict_crosstab(
+    site_table: pandas.DataFrame,
+    volt_var_column="volt_var_required_response_rate_verdict",
+    volt_watt_column="volt_watt_conformance_frequency_verdict",
+) -> pandas.DataFrame:
+    """
+    Sites by Volt-VAr verdict (rows) and Volt-Watt verdict (columns): both
+    directions of the puzzle. Defaults: Volt-VAr on the required response rate
+    (default metric); Volt-Watt on conformance frequency until the estimate is
+    available (its required response rate is not assessable without it).
+    """
+    return pandas.crosstab(
+        site_table[volt_var_column], site_table[volt_watt_column], margins=True
+    )

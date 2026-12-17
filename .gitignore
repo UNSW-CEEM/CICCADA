@@ -194,3 +194,6 @@ oem_analysis/artefacts/
 
 # Local example-site lists (real site IDs): keep out of the repository
 example_sites.json
+
+# vv_vw_joint: scripts that print site-level results (never commit)
+vv_vw_joint/site_checks/
