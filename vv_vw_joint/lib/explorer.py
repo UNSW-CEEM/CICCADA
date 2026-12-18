@@ -327,6 +327,12 @@ def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
                 assessed_day["volt_watt_ceiling"], rating
             ).round(1),
             "Volt-Watt state": assessed_day["volt_watt_state"],
+            "Milestone #3 Volt-Watt limit, curve at measured V + 4% (%)": _percent(
+                assessed_day["volt_watt_milestone3_limit"], rating
+            ).round(1),
+            "Milestone #3 Volt-Watt state (Hossein's GHI rule)": assessed_day[
+                "volt_watt_milestone3_state"
+            ],
             # Joint
             "power circle limit (%)": _percent(
                 assessed_day["circle_limit"], rating

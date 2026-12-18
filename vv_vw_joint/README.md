@@ -105,6 +105,7 @@ estimate (estimate too low).
 |---|---|
 | Volt-VAr | `not_required` (zones B, C, D, inside the band), `conformant` (zone A, inside), `nonconformant` (outside, any zone; category kept) |
 | Volt-Watt | `not_exposed`, `not_required`, `unknown`, `conformant`, `nonconformant_confirmed`, `nonconformant_measured_only` |
+| Volt-Watt, Milestone #3 (comparison only) | `not_in_scope` (V at or below 253 V), `left_out` (estimate at or below the limit), `pass`, `failure`; limit = Volt-Watt curve at the measured V + 4% of the rating; Hossein's GHI table rule |
 
 Also per interval: the Volt-VAr category at the expected P; whether Volt-Watt
 changed the accepted Volt-VAr band; intervals where Volt-VAr would be conformant

@@ -20,6 +20,12 @@ Volt-Watt (two-metric glossary, 5 Dec 2026):
         not assessable below 10 intervals with the estimate above the ceiling.
         Needs the estimate, so it is "not assessable" before phase 3.
 
+Volt-Watt, Milestone #3 GHI table rule (COMPARISON ONLY, Hossein's
+conformance_voltwattghi): failures / (intervals above 253 V with the estimate
+above the limit or missing), limit = curve at the measured voltage + 4%;
+conformant if <= 10%; no minimum (as Hossein). volt_watt_interval_cells puts
+it next to the headline with the interval cells A1-B3.
+
 Site-day groups for the explorer (notebook 03):
     volt_var_only   the day has zone A intervals and no Volt-Watt exposed interval
     both_exposed    the day has Volt-Watt exposed intervals (above the tolerant
@@ -190,6 +196,29 @@ def volt_watt_site_results(
     counts["volt_watt_required_response_rate_verdict"] = _verdict(
         rate.fillna(1.0), required_assessable
     )
+
+    # Milestone #3 GHI table rule (comparison only).
+    if "volt_watt_milestone3_state" in valid.columns:
+        milestone3 = (
+            valid.groupby(by)["volt_watt_milestone3_state"]
+            .value_counts()
+            .unstack(fill_value=0)
+        )
+        for state in ("not_in_scope", "left_out", "pass", "failure"):
+            if state not in milestone3.columns:
+                milestone3[state] = 0
+        milestone3 = milestone3[["not_in_scope", "left_out", "pass", "failure"]]
+        milestone3 = milestone3.add_prefix("n_volt_watt_milestone3_").reset_index()
+        counts = counts.merge(milestone3, on=by, how="left")
+        counted = (
+            counts["n_volt_watt_milestone3_pass"]
+            + counts["n_volt_watt_milestone3_failure"]
+        )
+        share = counts["n_volt_watt_milestone3_failure"] / counted.where(counted > 0)
+        counts["volt_watt_milestone3_failure_share"] = share
+        counts["volt_watt_milestone3_verdict"] = _verdict(
+            share.fillna(1.0), counted > 0
+        )
     return counts
 
 
@@ -332,9 +361,16 @@ def fleet_summary(site_table: pandas.DataFrame) -> pandas.DataFrame:
             "conformance frequency",
             "volt_watt_conformance_frequency_verdict",
         ),
+        (
+            "Volt-Watt",
+            "Milestone #3 GHI table (comparison; Hossein's rule)",
+            "volt_watt_milestone3_verdict",
+        ),
     ]
     rows = []
     for mode, metric, column in metrics:
+        if column not in site_table.columns:  # tables saved before this metric
+            continue
         verdicts = site_table[column].value_counts()
         assessable = int(
             verdicts.get("conformant", 0) + verdicts.get("non-conformant", 0)
@@ -354,6 +390,98 @@ def fleet_summary(site_table: pandas.DataFrame) -> pandas.DataFrame:
             }
         )
     return pandas.DataFrame(rows)
+
+
+#: The interval cells of the Volt-Watt required response rate (exposed
+#: intervals, our ceiling): output against the Volt-Watt ceiling, by estimate.
+VOLT_WATT_CELLS = (
+    (
+        "A1",
+        "output above the Volt-Watt ceiling, estimate above it",
+        "n_volt_watt_nonconformant_confirmed",
+    ),
+    (
+        "A2",
+        "output above the Volt-Watt ceiling, estimate at or below it (cannot happen: floor)",
+        None,
+    ),
+    (
+        "A3",
+        "output above the Volt-Watt ceiling, no estimate",
+        "n_volt_watt_nonconformant_measured_only",
+    ),
+    (
+        "B1",
+        "output at or below the ceiling, estimate above it (Volt-Watt responded)",
+        "n_volt_watt_conformant",
+    ),
+    (
+        "B2",
+        "output at or below the ceiling, estimate at or below it (no response required)",
+        "n_volt_watt_not_required",
+    ),
+    (
+        "B3",
+        "output at or below the ceiling, no estimate (unknown)",
+        "n_volt_watt_unknown",
+    ),
+)
+
+
+def volt_watt_interval_cells(site_table: pandas.DataFrame) -> dict:
+    """
+    The Volt-Watt metrics side by side, pooled over all intervals of the table.
+
+    Returns {"cells": the A1-B3 interval counts (our ceiling, exposed
+    intervals), "rates": the pooled failure share of each metric and the
+    cells it counts}. Rates:
+      required response rate (headline)      (A1 + A3) / (A1 + A3 + B1)
+      Hossein's counting on our ceiling      (A1 + A3) / (A1 + A3 + B1 + B3)
+      Milestone #3 GHI table (his ceiling)   failures / (pass + failures), his own
+                                             cells (V > 253 V, curve + 4%)
+    """
+    cells = pandas.DataFrame(
+        [
+            {
+                "cell": cell,
+                "meaning": meaning,
+                "intervals": int(site_table[column].sum()) if column else 0,
+            }
+            for cell, meaning, column in VOLT_WATT_CELLS
+        ]
+    )
+    count = dict(zip(cells["cell"], cells["intervals"]))
+    failures = count["A1"] + count["A3"]
+    rows = [
+        {
+            "metric": "required response rate (headline)",
+            "failures": failures,
+            "counted": failures + count["B1"],
+            "cells counted": "A1, A3 (failures); B1 (passes)",
+        },
+        {
+            "metric": "Hossein's counting on our ceiling (B3 counted as passes)",
+            "failures": failures,
+            "counted": failures + count["B1"] + count["B3"],
+            "cells counted": "A1, A3 (failures); B1, B3 (passes)",
+        },
+    ]
+    if "n_volt_watt_milestone3_failure" in site_table.columns:
+        milestone3_failures = int(site_table["n_volt_watt_milestone3_failure"].sum())
+        rows.append(
+            {
+                "metric": "Milestone #3 GHI table (his ceiling: curve at measured V + 4%, from 253 V)",
+                "failures": milestone3_failures,
+                "counted": milestone3_failures
+                + int(site_table["n_volt_watt_milestone3_pass"].sum()),
+                "cells counted": "his own: estimate above his limit or missing",
+            }
+        )
+    rates = pandas.DataFrame(rows)
+    rates["pooled_failure_share"] = rates["failures"] / rates["counted"].where(
+        rates["counted"] > 0
+    )
+    return {"cells": cells, "rates": rates}
 
 
 def verdict_crosstab(

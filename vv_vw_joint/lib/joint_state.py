@@ -43,6 +43,18 @@ Volt-Watt (same rules as the two-metric glossary, 5 Dec 2026):
                       not_required                  exposed, estimate at or below the ceiling
                       unknown                       exposed, no estimate, P at or below the ceiling
 
+Volt-Watt, Milestone #3 GHI table rule (comparison only; Hossein's
+`Volt-Watt-ghi.ipynb`, the INSERT that builds `conformance_voltwattghi`):
+  volt_watt_milestone3_limit   Volt-Watt curve (Table 3.6) at the measured voltage
+                               + 4% of the rating (no voltage tolerance)
+  volt_watt_milestone3_state   not_in_scope  measured V at or below 253 V
+                               left_out      estimate present and at or below the limit
+                               pass          V above 253 V, estimate above the limit or
+                                             missing, P at or below the limit
+                               failure       the same, P above the limit
+  Uses the estimate as given (not capped at the rating), as Hossein did. His
+  rating is ac_capacity_kw: identical with the default rating basis.
+
 Cross-mode:
   volt_watt_changed_volt_var_band  the accepted Q band at expected P differs from
                                    the band at measured P (from joint_requirement)
@@ -74,7 +86,7 @@ from shared.as4777_curves import vvar_category, vvar_zone
 from shared.vvar_metrics import score_intervals
 
 from vv_vw_joint.lib import _paths  # noqa: F401  (puts bms_sa_review on sys.path)
-from vv_vw_joint.lib.joint_requirement import joint_requirement
+from vv_vw_joint.lib.joint_requirement import joint_requirement, volt_watt_cap
 from vv_vw_joint.lib.settings import JointSettings
 
 VOLT_VAR_STATES = ("not_required", "conformant", "nonconformant")
@@ -86,6 +98,12 @@ VOLT_WATT_STATES = (
     "nonconformant_confirmed",
     "nonconformant_measured_only",
 )
+#: Milestone #3 Volt-Watt rule (Hossein): intervals above this measured
+#: voltage, limit = curve at the measured voltage + this share of the rating.
+MILESTONE3_VOLT_WATT_START = 253.0
+MILESTONE3_ACTIVE_POWER_TOLERANCE = 0.04
+VOLT_WATT_MILESTONE3_STATES = ("not_in_scope", "left_out", "pass", "failure")
+
 #: Volt-VAr categories where Q falls short of the band (used by the P-priority flag).
 SHORTFALL_CATEGORIES = (
     "adverse",
@@ -227,6 +245,23 @@ def assess_intervals(
     )
     volt_watt_state[exposed & ~above_ceiling & estimate_missing] = "unknown"
 
+    # 4b. Milestone #3 Volt-Watt, GHI table rule (comparison only).
+    milestone3_limit = (
+        volt_watt_cap(voltage, rating) + MILESTONE3_ACTIVE_POWER_TOLERANCE * rating
+    )
+    raw_estimate = numpy.full(len(frame), numpy.nan) if estimate is None else estimate
+    with numpy.errstate(invalid="ignore"):
+        in_scope = valid & (voltage > MILESTONE3_VOLT_WATT_START)
+        counted = in_scope & (
+            numpy.isnan(raw_estimate) | (raw_estimate > milestone3_limit)
+        )
+        above_limit = active_power > milestone3_limit
+    milestone3_state = numpy.full(len(frame), None, dtype=object)
+    milestone3_state[valid & ~in_scope] = "not_in_scope"
+    milestone3_state[in_scope & ~counted] = "left_out"
+    milestone3_state[counted & ~above_limit] = "pass"
+    milestone3_state[counted & above_limit] = "failure"
+
     # 5. Flags.
     trip, off, ramp = _trip_flags(
         frame, voltage, active_power, rating, sustained_overvoltage_offset
@@ -280,6 +315,8 @@ def assess_intervals(
         assessed["volt_watt_changed_volt_var_band"] & valid
     )
     assessed["volt_watt_state"] = volt_watt_state
+    assessed["volt_watt_milestone3_limit"] = milestone3_limit
+    assessed["volt_watt_milestone3_state"] = milestone3_state
     assessed["trip_suspect"] = trip
     assessed["off_after_trip"] = off
     assessed["ramp_after_trip"] = ramp
