@@ -205,6 +205,28 @@ def read_month(
     return tables
 
 
+def pooled_site_results(
+    months: list[str],
+    settings: JointSettings,
+    sample: tuple[int, int] | None = None,
+    estimate_source: str | None = None,
+) -> dict:
+    """
+    Read the saved site results of several months and combine them into one
+    row per site (summaries.pool_site_results: counts added up, metrics and
+    verdicts recomputed once, as Hossein combined periods).
+    Returns {"monthly": the months' site tables, "pooled": one row per site}.
+    """
+    monthly = pandas.concat(
+        [
+            read_month(month, settings, sample, estimate_source)["site_results"]
+            for month in months
+        ],
+        ignore_index=True,
+    )
+    return {"monthly": monthly, "pooled": summaries.pool_site_results(monthly)}
+
+
 def parity_with_category_counts(
     month: str, settings: JointSettings, sample=(64, 0)
 ) -> pandas.DataFrame:

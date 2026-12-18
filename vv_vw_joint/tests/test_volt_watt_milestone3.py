@@ -94,3 +94,52 @@ def test_without_estimate_every_interval_above_253_counts(assessed):
     no_estimate = assess_intervals(CASES.drop(columns=["estimate"]), SOLAR_ANALYTICS)
     states = no_estimate["volt_watt_milestone3_state"].tolist()
     assert "left_out" not in states and states[0] == "not_in_scope"
+
+
+def test_cells_on_his_limit(assessed):
+    assert assessed["volt_watt_milestone3_cell"].tolist() == [
+        "not_in_scope",
+        "B2",
+        "B1",
+        "A3",
+        "B3",
+        "A1",
+    ]
+
+
+def test_required_response_rate_milestone3_tolerances(assessed):
+    """Our counting on his limit: (A1 + A2 + A3) / (A1 + A2 + A3 + B1); needs 10 with the estimate above."""
+    site = site_results(assessed).iloc[0]
+    assert site["n_volt_watt_milestone3_cell_A1"] == 1
+    assert site["n_volt_watt_milestone3_cell_B1"] == 1
+    assert pandas.isna(site["volt_watt_required_response_rate_milestone3_tolerances"])
+    assert (
+        site["volt_watt_required_response_rate_milestone3_tolerances_verdict"]
+        == "not assessable"
+    )
+    many = pandas.concat(
+        [
+            CASES.iloc[[2, 3, 5]].assign(
+                t_aest=CASES["t_aest"].iloc[0] + pandas.Timedelta(minutes=5 * k)
+            )
+            for k in range(0, 60, 3)
+        ]
+    ).reset_index(drop=True)
+    many["t_aest"] = pandas.date_range(
+        "2025-01-15 06:00", periods=len(many), freq="5min"
+    )
+    site = site_results(assess_intervals(many, SOLAR_ANALYTICS, "estimate")).iloc[0]
+    # 20 x B1, 20 x A3, 20 x A1: 40 failures of 60 counted, 40 with the estimate above
+    assert site[
+        "volt_watt_required_response_rate_milestone3_tolerances"
+    ] == pytest.approx(40 / 60)
+    assert (
+        site["volt_watt_required_response_rate_milestone3_tolerances_verdict"]
+        == "non-conformant"
+    )
+    table = volt_watt_interval_cells(site_results(assessed))["rates"]
+    assert (
+        table["metric"]
+        .str.startswith("required response rate, Milestone #3 tolerances")
+        .any()
+    )

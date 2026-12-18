@@ -38,7 +38,8 @@ vv_vw_joint/
     estimate.py          available-power estimate: SQL, free size check, guarded pull, cache
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
     summaries.py         site results (conformance frequency, required response rate), site-day table
-    pipeline.py          month runs in chunks of sites (with or without the estimate); parity check
+    pipeline.py          month runs in chunks of sites (with or without the estimate); several months
+                         combined into one verdict per site (pooled_site_results); parity check
     curtailment.py       curtailment energy per site and site-day; fleet tables by method, balance, group
     explorer.py          site-days by case, the day table (xlsx), the day's curtailment, site metadata
     plots.py             limits against voltage, 3-D operating surface, site-day joint panel
@@ -106,6 +107,7 @@ estimate (estimate too low).
 | Volt-VAr | `not_required` (zones B, C, D, inside the band), `conformant` (zone A, inside), `nonconformant` (outside, any zone; category kept) |
 | Volt-Watt | `not_exposed`, `not_required`, `unknown`, `conformant`, `nonconformant_confirmed`, `nonconformant_measured_only` |
 | Volt-Watt, Milestone #3 (comparison only) | `not_in_scope` (V at or below 253 V), `left_out` (estimate at or below the limit), `pass`, `failure`; limit = Volt-Watt curve at the measured V + 4% of the rating; Hossein's GHI table rule |
+| Volt-Watt, required response rate with Milestone #3 tolerances (comparison) | our counting rule (failures / (failures + B1), at least 10 intervals with the estimate above the limit) on Hossein's limit; cells A1–B3 per interval in `volt_watt_milestone3_cell` |
 
 Also per interval: the Volt-VAr category at the expected P; whether Volt-Watt
 changed the accepted Volt-VAr band; intervals where Volt-VAr would be conformant

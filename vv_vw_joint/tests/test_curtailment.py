@@ -191,3 +191,15 @@ def test_volt_watt_working_needs_the_ten_percent_rule():
     )
     assert explorer._volt_watt_working(days).tolist() == [False, True, False, False]
     assert explorer._volt_watt_failing(days).tolist() == [True, False, True, False]
+
+
+def test_site_summary_month_and_day(assessed):
+    from vv_vw_joint.lib import explorer
+    from vv_vw_joint.lib.summaries import site_results
+
+    month = site_results(assessed)
+    table = explorer.site_summary(month, assessed, "2025-01")
+    assert list(table.columns) == ["2025-01", "2025-01-15"]
+    assert table.loc[("Data", "valid intervals"), "2025-01"] == 5
+    assert table.loc[("Data", "valid intervals"), "2025-01-15"] == 5
+    assert ("Volt-Watt, Milestone #3", "failure share") in table.index

@@ -52,6 +52,13 @@ Volt-Watt, Milestone #3 GHI table rule (comparison only; Hossein's
                                pass          V above 253 V, estimate above the limit or
                                              missing, P at or below the limit
                                failure       the same, P above the limit
+  volt_watt_milestone3_cell    the same intervals in the cells of the required
+                               response rate, on his limit: A1 / A2 / A3 output
+                               above the limit with the estimate above it / at
+                               or below it / missing; B1 / B2 / B3 output at or
+                               below the limit, same order; not_in_scope.
+                               Used for "required response rate, Milestone #3
+                               tolerances" = (A1 + A2 + A3) / (A1 + A2 + A3 + B1).
   Uses the estimate as given (not capped at the rating), as Hossein did. His
   rating is ac_capacity_kw: identical with the default rating basis.
 
@@ -261,6 +268,20 @@ def assess_intervals(
     milestone3_state[in_scope & ~counted] = "left_out"
     milestone3_state[counted & ~above_limit] = "pass"
     milestone3_state[counted & above_limit] = "failure"
+    with numpy.errstate(invalid="ignore"):
+        estimate_missing_raw = numpy.isnan(raw_estimate)
+        estimate_above_limit = ~estimate_missing_raw & (raw_estimate > milestone3_limit)
+    milestone3_cell = numpy.full(len(frame), None, dtype=object)
+    milestone3_cell[valid & ~in_scope] = "not_in_scope"
+    for name, row_mask, column_mask in (
+        ("A1", above_limit, estimate_above_limit),
+        ("A2", above_limit, ~estimate_missing_raw & ~estimate_above_limit),
+        ("A3", above_limit, estimate_missing_raw),
+        ("B1", ~above_limit, estimate_above_limit),
+        ("B2", ~above_limit, ~estimate_missing_raw & ~estimate_above_limit),
+        ("B3", ~above_limit, estimate_missing_raw),
+    ):
+        milestone3_cell[in_scope & row_mask & column_mask] = name
 
     # 5. Flags.
     trip, off, ramp = _trip_flags(
@@ -317,6 +338,7 @@ def assess_intervals(
     assessed["volt_watt_state"] = volt_watt_state
     assessed["volt_watt_milestone3_limit"] = milestone3_limit
     assessed["volt_watt_milestone3_state"] = milestone3_state
+    assessed["volt_watt_milestone3_cell"] = milestone3_cell
     assessed["trip_suspect"] = trip
     assessed["off_after_trip"] = off
     assessed["ramp_after_trip"] = ramp

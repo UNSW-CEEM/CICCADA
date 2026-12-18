@@ -70,15 +70,16 @@ def candidate_site_days(
 #:     required. Tables from runs before the per-day Volt-Watt counts:
 #:     working = Volt-Watt set a curtailment and P never went above the
 #:     ceiling; failing = any P above the ceiling.
-#: Cases marked * need the available-power estimate (ESTIMATE_SOURCE).
+#: CASES_NEEDING_ESTIMATE lists the cases that need the available-power
+#: estimate (ESTIMATE_SOURCE).
 CASES = {
-    "both_working_with_curtailment": "* both modes working, and the two require curtailment",
+    "both_working_with_curtailment": "both modes working, and the two require curtailment",
     "volt_var_working_volt_watt_failing": "Volt-VAr working, Volt-Watt failing",
-    "volt_watt_working_volt_var_failing": "* Volt-Watt working, Volt-VAr failing",
+    "volt_watt_working_volt_var_failing": "Volt-Watt working, Volt-VAr failing",
     "both_failing": "both modes failing (Volt-VAr non-conformant, P above the Volt-Watt ceiling)",
-    "volt_var_sets_curtailment": "* the power circle limit (Volt-VAr) sets a curtailment, largest first",
-    "volt_watt_sets_curtailment": "* the Volt-Watt cap sets a curtailment, largest first",
-    "should_have_curtailed": "* P above what the two modes allow, largest first",
+    "volt_var_sets_curtailment": "the power circle limit (Volt-VAr) sets a curtailment, largest first",
+    "volt_watt_sets_curtailment": "the Volt-Watt cap sets a curtailment, largest first",
+    "should_have_curtailed": "P above what the two modes allow, largest first",
     "volt_var_ok_if_volt_watt_had_acted": "Volt-VAr fails only because Volt-Watt did not lower P",
     "active_power_priority": "Q trimmed instead of P at the rating (active-power priority suspected)",
 }
@@ -98,6 +99,15 @@ def _volt_watt_day_failure_share(site_days: pandas.DataFrame) -> pandas.Series:
     denominator = required + site_days["n_volt_watt_nonconformant_measured_only"]
     share = site_days["n_volt_watt_failures"] / denominator.where(denominator > 0)
     return share.where(required > 0)
+
+
+CASES_NEEDING_ESTIMATE = (
+    "both_working_with_curtailment",
+    "volt_watt_working_volt_var_failing",
+    "volt_var_sets_curtailment",
+    "volt_watt_sets_curtailment",
+    "should_have_curtailed",
+)
 
 
 def _volt_watt_working(site_days: pandas.DataFrame) -> pandas.Series:
@@ -132,7 +142,7 @@ def find_case_days(
     """
     if case not in CASES:
         raise ValueError(f"case must be one of {sorted(CASES)}")
-    needs_estimate = CASES[case].startswith("*")
+    needs_estimate = case in CASES_NEEDING_ESTIMATE
     if needs_estimate and "joint_loss_kwh" not in site_days.columns:
         raise ValueError(
             f"Case '{case}' needs the estimate: set ESTIMATE_SOURCE and use the "
@@ -224,7 +234,14 @@ def case_counts(
             count = len(find_case_days(site_days, case, cohort))
         except ValueError:
             count = None
-        rows.append({"case": case, "site_days": count, "description": description})
+        rows.append(
+            {
+                "case": case,
+                "site_days": count,
+                "needs_estimate": case in CASES_NEEDING_ESTIMATE,
+                "description": description,
+            }
+        )
     return pandas.DataFrame(rows)
 
 
@@ -257,6 +274,250 @@ def day_curtailment(assessed_day: pandas.DataFrame, settings) -> pandas.DataFram
         ],
     }
     return pandas.Series(rows, name="value").to_frame()
+
+
+#: Rows of the site summary: (section, label, column, format). Columns are
+#: those of summaries.site_results.
+SITE_SUMMARY_ROWS = (
+    ("Data", "cohort (PV circuits)", "cohort", "text"),
+    ("Data", "valid intervals", "n_valid", "count"),
+    (
+        "Volt-VAr",
+        "intervals where a response was required (zone A)",
+        "volt_var_n_A",
+        "count",
+    ),
+    (
+        "Volt-VAr",
+        "share of valid intervals in zone A",
+        "volt_var_voltage_exposure",
+        "share",
+    ),
+    (
+        "Volt-VAr",
+        "required response rate: failure share of zone A (+ failing zone C)",
+        "volt_var_required_response_nonconformance_rate",
+        "share",
+    ),
+    (
+        "Volt-VAr",
+        "required response rate verdict (failure share <= 10%; >= 10 zone A intervals)",
+        "volt_var_required_response_rate_verdict",
+        "text",
+    ),
+    (
+        "Volt-VAr",
+        "conformance frequency (1 - failures / valid intervals)",
+        "volt_var_conformance_frequency",
+        "share",
+    ),
+    (
+        "Volt-VAr",
+        "conformance frequency verdict (>= 90%; >= 288 valid intervals)",
+        "volt_var_conformance_frequency_verdict",
+        "text",
+    ),
+    (
+        "Volt-Watt",
+        "exposed intervals (above the tolerant start, 255.65 V)",
+        "n_volt_watt_exposed",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "  A1 output above the ceiling, estimate above it",
+        "n_volt_watt_nonconformant_confirmed",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "  A3 output above the ceiling, no estimate",
+        "n_volt_watt_nonconformant_measured_only",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "  B1 output at or below the ceiling, estimate above it (responded)",
+        "n_volt_watt_conformant",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "  B2 output at or below the ceiling, estimate at or below it (not required)",
+        "n_volt_watt_not_required",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "  B3 output at or below the ceiling, no estimate (unknown)",
+        "n_volt_watt_unknown",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "estimate above the ceiling (A1 + B1; >= 10 needed for a verdict)",
+        "n_volt_watt_response_required",
+        "count",
+    ),
+    (
+        "Volt-Watt",
+        "required response rate: (A1 + A3) / (A1 + A3 + B1)",
+        "volt_watt_required_response_rate",
+        "share",
+    ),
+    (
+        "Volt-Watt",
+        "required response rate verdict (<= 10%)",
+        "volt_watt_required_response_rate_verdict",
+        "text",
+    ),
+    (
+        "Volt-Watt",
+        "conformance frequency (1 - (A1 + A3) / valid intervals)",
+        "volt_watt_conformance_frequency",
+        "share",
+    ),
+    (
+        "Volt-Watt",
+        "conformance frequency verdict (>= 90%; >= 288 valid intervals)",
+        "volt_watt_conformance_frequency_verdict",
+        "text",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "  A1 + A2 + A3 output above his limit",
+        "milestone3_failures",
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "  B1 output at or below his limit, estimate above it",
+        "n_volt_watt_milestone3_cell_B1",
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "  B2 output at or below his limit, estimate at or below it",
+        "n_volt_watt_milestone3_cell_B2",
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "  B3 output at or below his limit, no estimate",
+        "n_volt_watt_milestone3_cell_B3",
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "required response rate: failures / (failures + B1)",
+        "volt_watt_required_response_rate_milestone3_tolerances",
+        "share",
+    ),
+    (
+        "Volt-Watt, Milestone #3 tolerances",
+        "verdict (<= 10%; >= 10 intervals with the estimate above his limit)",
+        "volt_watt_required_response_rate_milestone3_tolerances_verdict",
+        "text",
+    ),
+    (
+        "Volt-Watt, Milestone #3",
+        "intervals counted (V > 253 V; estimate above his limit or missing)",
+        None,
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3",
+        "failures (output above the curve at measured V + 4%)",
+        "n_volt_watt_milestone3_failure",
+        "count",
+    ),
+    (
+        "Volt-Watt, Milestone #3",
+        "failure share",
+        "volt_watt_milestone3_failure_share",
+        "share",
+    ),
+    (
+        "Volt-Watt, Milestone #3",
+        "verdict (<= 10%; no minimum)",
+        "volt_watt_milestone3_verdict",
+        "text",
+    ),
+    (
+        "Flags",
+        "Volt-Watt changed the Volt-VAr band",
+        "n_volt_watt_changed_volt_var_band",
+        "count",
+    ),
+    (
+        "Flags",
+        "Volt-VAr conformant if Volt-Watt had acted",
+        "n_volt_var_conformant_if_volt_watt_had_acted",
+        "count",
+    ),
+    (
+        "Flags",
+        "active-power priority suspected",
+        "n_active_power_priority_suspect",
+        "count",
+    ),
+    ("Flags", "trip suspected", "n_trip_suspect", "count"),
+)
+
+
+def _summary_value(row, column, kind):
+    """One cell of the site summary (None when the column is missing or empty)."""
+    if column == "milestone3_failures":
+        if "n_volt_watt_milestone3_cell_A1" not in row:
+            return None
+        return int(
+            sum(
+                row[f"n_volt_watt_milestone3_cell_{cell}"]
+                for cell in ("A1", "A2", "A3")
+            )
+        )
+    if column is None:  # Milestone #3 intervals counted
+        if "n_volt_watt_milestone3_pass" not in row:
+            return None
+        return int(
+            row["n_volt_watt_milestone3_pass"] + row["n_volt_watt_milestone3_failure"]
+        )
+    if column not in row or pandas.isna(row[column]):
+        return None
+    value = row[column]
+    if kind == "count":
+        return int(value)
+    if kind == "share":
+        return round(float(value), 3)
+    return value
+
+
+def site_summary(
+    month_row, assessed_day: pandas.DataFrame, month: str
+) -> pandas.DataFrame:
+    """
+    The site's results for the month (from the saved site results) next to
+    the same results for the day shown (computed from the assessed day with
+    the same rules). Day verdicts use the same minimums, so most are "not
+    assessable" on a single day; the counts are what matter there.
+    """
+    from vv_vw_joint.lib.summaries import site_results
+
+    day_rows = site_results(assessed_day, by=("site_id", "day"))
+    day_row = day_rows.iloc[0] if len(day_rows) else pandas.Series(dtype=object)
+    if isinstance(month_row, pandas.DataFrame):
+        month_row = month_row.iloc[0] if len(month_row) else pandas.Series(dtype=object)
+    day_label = str(day_row.get("day", "day"))
+    rows = [
+        {
+            "section": section,
+            "measure": label,
+            month: _summary_value(month_row, column, kind),
+            day_label: _summary_value(day_row, column, kind),
+        }
+        for section, label, column, kind in SITE_SUMMARY_ROWS
+    ]
+    return pandas.DataFrame(rows).set_index(["section", "measure"])
 
 
 def _percent(values, rating):
