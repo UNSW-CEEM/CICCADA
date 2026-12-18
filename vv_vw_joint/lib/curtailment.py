@@ -8,7 +8,7 @@ have no curtailment and are counted in the coverage columns instead.
 Per interval (attribution.attribute_curtailment, no tolerances, decided 16 Dec):
     A  available power: the estimate capped at the rating (clipping = the part
        above the rating, reported on its own, not curtailment)
-    C  circle limit (measured Q by default, settings.circle_reactive_power)
+    C  power circle limit (measured Q by default, settings.circle_reactive_power)
     W  Volt-Watt cap (curve at the measured voltage)
     E  = min(A, C, W), what P should be; joint loss = A - E
 Methods:
@@ -241,7 +241,7 @@ def energy_balance(site_table: pandas.DataFrame) -> pandas.DataFrame:
     }
     available = totals["available_energy"]
     labels = {
-        "available_energy": "available (estimate capped at the rating)",
+        "available_energy": "available: Stage 1 GHI estimate, capped at the rating",
         "measured_energy": "measured",
         "clipped_energy": "clipped (estimate above the rating; not curtailment)",
         "joint_loss": "joint loss (A - E): curtailment required by the two modes",

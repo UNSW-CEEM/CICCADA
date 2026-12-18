@@ -11,10 +11,13 @@ Three steps, each its own function, so the cost is always seen before it is paid
 
 1. estimate_sql(month, site_ids)       the query, partition-pruned
                                        (year_p / month_p), three columns.
-2. estimate_scan_preview(month)        FREE: the size of the partitions' files
-                                       from Glue and S3 listings (no Athena
-                                       query). An upper bound on the scan: the
-                                       query reads only three columns.
+2. estimate_scan_preview(month)        FREE (no Athena query): the size of the
+                                       partitions' data files from an S3
+                                       listing (upper bound), and the share of
+                                       the three columns read, from a few
+                                       Parquet footers (expected scan).
+                                       The table is Iceberg, so Glue holds no
+                                       partitions to filter on.
 3. pull_estimate(month, site_ids,      runs the query ONLY with
        allow_athena=True)              allow_athena=True, and writes the result
                                        to a parquet cache outside the
@@ -36,6 +39,8 @@ profile (shared.aws_config). Nothing here runs Athena unless asked.
 """
 
 from __future__ import annotations
+
+import uuid
 
 import pandas
 
@@ -116,7 +121,9 @@ def estimate_sql(month: str, site_ids=None) -> str:
         site_list = ", ".join(str(int(site_id)) for site_id in sorted(set(site_ids)))
         site_filter = f"\n  AND site_id IN ({site_list})"
     return (
-        "SELECT site_id, t_stamp, uncurtailed_P\n"
+        # t_stamp is timestamp(6) in the Iceberg table; UNLOAD to Parquet writes
+        # milliseconds only, so it is cast (5-minute stamps lose nothing).
+        "SELECT site_id, CAST(t_stamp AS timestamp(3)) AS t_stamp, uncurtailed_P\n"
         f"FROM {table}\n"
         f"WHERE ({partition_filter})\n"
         f"  AND t_stamp >= TIMESTAMP '{start}' AND t_stamp < TIMESTAMP '{end}'"
@@ -138,61 +145,181 @@ def sql_preview(sql: str, max_site_ids: int = 5) -> str:
     return f"{head}{marker}{shown}, ... {len(values):,} sites){rest}"
 
 
-def estimate_scan_preview(month: str) -> pandas.DataFrame:
+#: Columns the estimate query reads.
+QUERY_COLUMNS = ("site_id", "t_stamp", "uncurtailed_P")
+
+
+def estimate_table_description() -> dict:
     """
-    FREE size check (no Athena query; Glue and S3 listings only): the total
-    size of the files in the partitions the query reads. It is an upper bound
-    on the bytes scanned (the query reads 3 of the table's columns), with the
-    cost at ATHENA_AUD_PER_TB. Returns one row per partition plus a total.
-    Raises if the table has no Glue partitions (an Iceberg table keeps them in
-    its own metadata): then say so and ask before any other check.
+    FREE (one Glue API call, no Athena query): the estimate table's type,
+    location, Iceberg metadata file and partition keys as Glue records them.
+    The Stage 1 build creates it as an Iceberg table PARTITIONED BY
+    (year_p, month_p); Iceberg keeps the partitions in its own metadata, so
+    Glue lists no partition keys and its partition filter does not work.
     """
-    import awswrangler
     from shared.aws_config import session
 
     table, database = _table_and_database()
-    rows = []
-    for year, month_number in partitions(month):
-        found = awswrangler.catalog.get_partitions(
-            database=database,
-            table=table,
-            expression=f"year_p = '{year}' AND month_p = '{month_number}'",
-            boto3_session=session,
-        )
-        if not found:
-            found = awswrangler.catalog.get_partitions(
-                database=database,
-                table=table,
-                expression=f"year_p = {year} AND month_p = {month_number}",
-                boto3_session=session,
-            )
-        if not found:
-            raise RuntimeError(
-                f"No Glue partition year_p={year}, month_p={month_number} for {table}: "
-                "the table may keep its partitions in Iceberg metadata. Stop and ask "
-                "before any other size check."
-            )
-        total_bytes, number_of_files = 0, 0
-        for location in found:
-            objects = awswrangler.s3.list_objects(location, boto3_session=session)
-            sizes = awswrangler.s3.size_objects(objects, boto3_session=session)
-            total_bytes += sum(size or 0 for size in sizes.values())
-            number_of_files += len(objects)
-        rows.append(
-            {
-                "partition": f"year_p={year}, month_p={month_number}",
-                "files": number_of_files,
-                "gigabytes": total_bytes / 1e9,
-            }
-        )
-    preview = pandas.DataFrame(rows)
-    total_gigabytes = float(preview["gigabytes"].sum())
-    preview.loc[len(preview)] = {
-        "partition": "total (upper bound on the scan)",
-        "files": int(preview["files"].sum()),
-        "gigabytes": total_gigabytes,
+    glue = session.client("glue")
+    found = glue.get_table(DatabaseName=database, Name=table)["Table"]
+    parameters = found.get("Parameters", {})
+    return {
+        "database": database,
+        "table": table,
+        "table_type": parameters.get("table_type", found.get("TableType")),
+        "location": found.get("StorageDescriptor", {}).get("Location"),
+        "metadata_location": parameters.get("metadata_location"),
+        "glue_partition_keys": [key["Name"] for key in found.get("PartitionKeys", [])],
     }
-    preview["upper_bound_cost_aud"] = preview["gigabytes"] / 1000 * ATHENA_AUD_PER_TB
+
+
+def _split_s3(path: str) -> tuple[str, str]:
+    """'s3://bucket/key' -> ('bucket', 'key')."""
+    bucket, _, key = path.removeprefix("s3://").partition("/")
+    return bucket, key
+
+
+def _list_data_files(location: str):
+    """Every object under <location>/data/ as (key, size), with S3 list calls."""
+    from shared.aws_config import session
+
+    bucket, prefix = _split_s3(location.rstrip("/") + "/data/")
+    paginator = session.client("s3").get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for item in page.get("Contents", []):
+            yield bucket, item["Key"], item["Size"]
+
+
+def _iceberg_snapshot_summary(metadata_location: str | None) -> dict:
+    """The current snapshot's summary in the Iceberg metadata file (one S3 GET)."""
+    import json
+
+    from shared.aws_config import session
+
+    if not metadata_location:
+        return {}
+    bucket, key = _split_s3(metadata_location)
+    body = session.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+    metadata = json.loads(body)
+    current = metadata.get("current-snapshot-id")
+    for snapshot in metadata.get("snapshots", []):
+        if snapshot.get("snapshot-id") == current:
+            return snapshot.get("summary", {})
+    return {}
+
+
+def _column_share(bucket: str, keys: list[str]) -> float | None:
+    """
+    Share of the compressed bytes taken by QUERY_COLUMNS, from the footers of a
+    few Parquet files (small S3 range reads; no Athena). None if unreadable.
+    """
+    try:
+        import pyarrow.fs
+        import pyarrow.parquet
+        from shared.aws_config import REGION, session
+
+        credentials = session.get_credentials().get_frozen_credentials()
+        filesystem = pyarrow.fs.S3FileSystem(
+            access_key=credentials.access_key,
+            secret_key=credentials.secret_key,
+            session_token=credentials.token,
+            region=REGION,
+        )
+        wanted = {column.lower() for column in QUERY_COLUMNS}
+        total, needed = 0, 0
+        for key in keys:
+            metadata = pyarrow.parquet.ParquetFile(
+                f"{bucket}/{key}", filesystem=filesystem
+            ).metadata
+            for group in range(metadata.num_row_groups):
+                row_group = metadata.row_group(group)
+                for column in range(row_group.num_columns):
+                    chunk = row_group.column(column)
+                    total += chunk.total_compressed_size
+                    if chunk.path_in_schema.lower() in wanted:
+                        needed += chunk.total_compressed_size
+        return needed / total if total else None
+    except Exception:
+        return None
+
+
+def estimate_scan_preview(
+    month: str, files_for_column_share: int = 3
+) -> pandas.DataFrame:
+    """
+    FREE size check (no Athena query; Glue, S3 listing and Parquet footers only).
+
+    For each partition the query reads (year_p, month_p), the size of its data
+    files on S3: an UPPER BOUND on the scan (all 17 columns; files of older
+    snapshots not yet removed would be counted too). The column share from a
+    few files' footers then gives the expected scan for the three columns
+    read. Cost at ATHENA_AUD_PER_TB. attrs hold the table description and the
+    Iceberg snapshot totals (compare the listed total with them: a much larger
+    listing means old files are still on S3).
+    """
+    description = estimate_table_description()
+    if not description["location"]:
+        raise RuntimeError(f"No S3 location in Glue for {description['table']}.")
+    wanted = {
+        (year, month_number): f"year_p={year}/month_p={month_number}/"
+        for year, month_number in partitions(month)
+    }
+    sizes = {partition: [0, 0] for partition in wanted}
+    all_bytes, all_files, sample_keys, bucket = 0, 0, [], None
+    for bucket, key, size in _list_data_files(description["location"]):
+        if not key.endswith(".parquet"):
+            continue
+        all_bytes += size
+        all_files += 1
+        for partition, marker in wanted.items():
+            if marker in key:
+                sizes[partition][0] += size
+                sizes[partition][1] += 1
+                if len(sample_keys) < files_for_column_share:
+                    sample_keys.append(key)
+    if not any(files for _, files in sizes.values()):
+        raise RuntimeError(
+            "No data files found under the partition folders "
+            f"{list(wanted.values())} in {description['location']}data/: the file "
+            "layout differs from what this check expects. Stop and ask before "
+            "any other size check."
+        )
+    share = _column_share(bucket, sample_keys) if sample_keys else None
+    rows = [
+        {
+            "partition": f"year_p={year}, month_p={month_number}",
+            "files": files,
+            "gigabytes_all_columns": size / 1e9,
+        }
+        for (year, month_number), (size, files) in sizes.items()
+    ]
+    preview = pandas.DataFrame(rows)
+    preview.loc[len(preview)] = {
+        "partition": "total",
+        "files": int(preview["files"].sum()),
+        "gigabytes_all_columns": float(preview["gigabytes_all_columns"].sum()),
+    }
+    preview["upper_bound_cost_aud"] = (
+        preview["gigabytes_all_columns"] / 1000 * ATHENA_AUD_PER_TB
+    )
+    if share is not None:
+        preview["gigabytes_three_columns"] = preview["gigabytes_all_columns"] * share
+        preview["expected_cost_aud"] = (
+            preview["gigabytes_three_columns"] / 1000 * ATHENA_AUD_PER_TB
+        )
+    summary = _iceberg_snapshot_summary(description["metadata_location"])
+    preview.attrs.update(
+        description=description,
+        column_share=share,
+        listed_data_files=all_files,
+        listed_gigabytes=all_bytes / 1e9,
+        snapshot_data_files=summary.get("total-data-files"),
+        snapshot_gigabytes=(
+            int(summary["total-files-size"]) / 1e9
+            if "total-files-size" in summary
+            else None
+        ),
+    )
     return preview
 
 
@@ -200,7 +327,11 @@ def estimate_scan_preview(month: str) -> pandas.DataFrame:
 # 3. The pull (Athena, only when allowed) and the cache
 # ---------------------------------------------------------------------------
 def _to_estimate_frame(raw: pandas.DataFrame) -> pandas.DataFrame:
-    """site_id, t_stamp (UTC), uncurtailed_P -> site_id, t_aest (AEST, naive), estimate (kW)."""
+    """
+    site_id, t_stamp (UTC), uncurtailed_P -> site_id, t_aest (AEST, naive), estimate (kW).
+    Column names are matched in lower case (Athena returns them lower-cased).
+    """
+    raw = raw.rename(columns=str.lower)
     timestamps = pandas.to_datetime(raw["t_stamp"])
     if getattr(timestamps.dt, "tz", None) is not None:
         timestamps = timestamps.dt.tz_convert("UTC").dt.tz_localize(None)
@@ -209,7 +340,7 @@ def _to_estimate_frame(raw: pandas.DataFrame) -> pandas.DataFrame:
             "site_id": raw["site_id"].astype("int64").to_numpy(),
             "t_aest": (timestamps + _AEST_OFFSET).to_numpy(),
             "available_power_estimate": pandas.to_numeric(
-                raw["uncurtailed_P"], errors="coerce"
+                raw["uncurtailed_p"], errors="coerce"
             ).to_numpy(dtype=float),
         }
     )
@@ -227,8 +358,9 @@ def pull_estimate(
 
     Costs Athena money: refuses unless allow_athena=True. A month already
     cached is returned without a query (overwrite=True to pull again).
-    The result is read in chunks (UNLOAD to Parquet in the project's Athena
-    results prefix) and written chunk by chunk, so memory stays bounded.
+    Read-only on the estimate table: one SELECT. The result is read in chunks
+    (UNLOAD to Parquet in a new folder under the project's Athena results
+    prefix, deleted once read) and written chunk by chunk, so memory stays bounded.
     Duplicated (site_id, t_aest) rows keep the first value.
     """
     import pyarrow
@@ -247,6 +379,12 @@ def pull_estimate(
 
     _, database = _table_and_database()
     sql = estimate_sql(month, site_ids)
+    # UNLOAD needs an empty folder: a new one under the Athena results prefix
+    # for every pull. Only the query's result files are written there, and
+    # they are deleted once read (keep_files=False). No table is written.
+    unload_folder = (
+        f"{ATHENA_OUTPUT.rstrip('/')}/vv_vw_joint_estimate/{month}_{uuid.uuid4().hex}/"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partial.parquet")
     writer = None
@@ -255,10 +393,11 @@ def pull_estimate(
         chunks = awswrangler.athena.read_sql_query(
             sql,
             database=database,
-            s3_output=ATHENA_OUTPUT,
+            s3_output=unload_folder,
             boto3_session=session,
             ctas_approach=False,
             unload_approach=True,
+            keep_files=False,
             chunksize=chunk_rows,
         )
         if isinstance(chunks, pandas.DataFrame):

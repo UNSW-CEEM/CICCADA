@@ -4,7 +4,7 @@ Curtailment attribution between Volt-VAr and Volt-Watt.
 
 For one interval, with
     A = available power (capped at the rating),
-    C = circle limit (room left for P inside the rating after the reactive power),
+    C = power circle limit (room left for P inside the rating after the reactive power),
     W = Volt-Watt cap,
     E = min(A, C, W) = expected active power,
 the joint loss is A - E. Only one limit can be the lowest, so within one

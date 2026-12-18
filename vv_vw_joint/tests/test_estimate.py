@@ -26,7 +26,9 @@ def test_aest_month_in_utc():
 
 def test_sql_is_partition_pruned_with_three_columns():
     sql = estimate.estimate_sql("2025-01", site_ids=[3, 1, 2, 2])
-    assert sql.startswith("SELECT site_id, t_stamp, uncurtailed_P\n")
+    assert sql.startswith(
+        "SELECT site_id, CAST(t_stamp AS timestamp(3)) AS t_stamp, uncurtailed_P\n"
+    )
     assert "(year_p = 2024 AND month_p = 12) OR (year_p = 2025 AND month_p = 1)" in sql
     assert "t_stamp >= TIMESTAMP '2024-12-31 14:00:00'" in sql
     assert "t_stamp < TIMESTAMP '2025-01-31 14:00:00'" in sql
@@ -124,3 +126,67 @@ def test_register_another_estimate(tmp_path, temporary_cache):
     pandas.DataFrame({"site_id": [1]}).to_parquet(bad)
     with pytest.raises(ValueError):
         estimate.register_estimate_file("2025-01", bad, source="bad")
+
+
+def test_scan_preview_from_listed_files(monkeypatch):
+    """Iceberg layout: data files under data/[hash/]year_p=Y/month_p=M/ (AWS calls faked)."""
+    monkeypatch.setattr(
+        estimate,
+        "estimate_table_description",
+        lambda: {
+            "table": "t",
+            "location": "s3://bucket/warehouse/t/",
+            "metadata_location": "s3://bucket/warehouse/t/metadata/x.json",
+        },
+    )
+    files = [
+        ("bucket", "warehouse/t/data/ab12/year_p=2024/month_p=12/f1.parquet", 2e9),
+        ("bucket", "warehouse/t/data/cd34/year_p=2025/month_p=1/f2.parquet", 6e9),
+        ("bucket", "warehouse/t/data/ef56/year_p=2025/month_p=2/f3.parquet", 9e9),
+        ("bucket", "warehouse/t/data/year_p=2025/month_p=10/f4.parquet", 1e9),
+    ]
+    monkeypatch.setattr(estimate, "_list_data_files", lambda location: iter(files))
+    monkeypatch.setattr(
+        estimate,
+        "_iceberg_snapshot_summary",
+        lambda location: {"total-files-size": "18000000000", "total-data-files": "4"},
+    )
+    monkeypatch.setattr(estimate, "_column_share", lambda bucket, keys: 0.25)
+    preview = estimate.estimate_scan_preview("2025-01")
+    total = preview.loc[preview["partition"] == "total"].iloc[0]
+    assert total["files"] == 2  # month_p=10 is not month_p=1
+    assert total["gigabytes_all_columns"] == pytest.approx(8.0)
+    assert total["gigabytes_three_columns"] == pytest.approx(2.0)
+    assert total["expected_cost_aud"] == pytest.approx(
+        2.0 / 1000 * estimate.ATHENA_AUD_PER_TB
+    )
+    assert preview.attrs["listed_gigabytes"] == pytest.approx(18.0)
+    assert preview.attrs["snapshot_gigabytes"] == pytest.approx(18.0)
+
+
+def test_scan_preview_stops_on_an_unexpected_layout(monkeypatch):
+    monkeypatch.setattr(
+        estimate,
+        "estimate_table_description",
+        lambda: {"table": "t", "location": "s3://bucket/t/", "metadata_location": None},
+    )
+    monkeypatch.setattr(
+        estimate,
+        "_list_data_files",
+        lambda location: iter([("bucket", "t/data/other/f.parquet", 1.0)]),
+    )
+    with pytest.raises(RuntimeError, match="Stop and ask"):
+        estimate.estimate_scan_preview("2025-01")
+
+
+def test_lower_case_column_names_from_athena():
+    raw = pandas.DataFrame(
+        {
+            "site_id": [7],
+            "t_stamp": pandas.to_datetime(["2025-01-01 02:00"]),
+            "uncurtailed_p": [1.5],
+        }
+    )
+    frame = estimate._to_estimate_frame(raw)
+    assert frame["available_power_estimate"].tolist() == [1.5]
+    assert frame["t_aest"].iloc[0] == pandas.Timestamp("2025-01-01 12:00")

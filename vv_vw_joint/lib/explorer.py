@@ -58,6 +58,207 @@ def candidate_site_days(
     ).reset_index(drop=True)
 
 
+#: Kinds of site-day to look at in notebook 03 (find_case_days). A mode is
+#: "working" on a day when it responded as required, "failing" when it did not.
+#:   Volt-VAr working: the day's Volt-VAr outcome is conformant (zone A
+#:     intervals, at most 10% outside the band).
+#:   Volt-VAr failing: the day's Volt-VAr outcome is non-conformant.
+#:   Volt-Watt working / failing: the day's Volt-Watt failure share, failures
+#:     (P above the ceiling) / (intervals with the estimate above the ceiling
+#:     + measured-only failures), is at most / above 10% (the same 10% rule
+#:     as Volt-VAr), with at least one interval where a response was
+#:     required. Tables from runs before the per-day Volt-Watt counts:
+#:     working = Volt-Watt set a curtailment and P never went above the
+#:     ceiling; failing = any P above the ceiling.
+#: Cases marked * need the available-power estimate (ESTIMATE_SOURCE).
+CASES = {
+    "both_working_with_curtailment": "* both modes working, and the two require curtailment",
+    "volt_var_working_volt_watt_failing": "Volt-VAr working, Volt-Watt failing",
+    "volt_watt_working_volt_var_failing": "* Volt-Watt working, Volt-VAr failing",
+    "both_failing": "both modes failing (Volt-VAr non-conformant, P above the Volt-Watt ceiling)",
+    "volt_var_sets_curtailment": "* the power circle limit (Volt-VAr) sets a curtailment, largest first",
+    "volt_watt_sets_curtailment": "* the Volt-Watt cap sets a curtailment, largest first",
+    "should_have_curtailed": "* P above what the two modes allow, largest first",
+    "volt_var_ok_if_volt_watt_had_acted": "Volt-VAr fails only because Volt-Watt did not lower P",
+    "active_power_priority": "Q trimmed instead of P at the rating (active-power priority suspected)",
+}
+
+
+#: A mode is working on a day when at most this share of its required
+#: responses failed (the 10% rule of the site verdicts).
+DAY_FAILURE_THRESHOLD = 0.10
+
+
+def _volt_watt_day_failure_share(site_days: pandas.DataFrame) -> pandas.Series:
+    """Volt-Watt failures / (response required + measured-only failures), per day."""
+    required = (
+        site_days["n_volt_watt_conformant"]
+        + site_days["n_volt_watt_nonconformant_confirmed"]
+    )
+    denominator = required + site_days["n_volt_watt_nonconformant_measured_only"]
+    share = site_days["n_volt_watt_failures"] / denominator.where(denominator > 0)
+    return share.where(required > 0)
+
+
+def _volt_watt_working(site_days: pandas.DataFrame) -> pandas.Series:
+    """Volt-Watt responded as required on the day (see CASES)."""
+    if "n_volt_watt_conformant" in site_days.columns:
+        share = _volt_watt_day_failure_share(site_days)
+        return (share <= DAY_FAILURE_THRESHOLD).fillna(False)
+    loss = site_days.get("binding_limit_volt_watt_loss_kwh")
+    if loss is None:
+        return pandas.Series(False, index=site_days.index)
+    return (loss > 0) & (site_days["n_volt_watt_failures"] == 0)
+
+
+def _volt_watt_failing(site_days: pandas.DataFrame) -> pandas.Series:
+    """Volt-Watt did not respond as required on the day (see CASES)."""
+    if "n_volt_watt_conformant" in site_days.columns:
+        share = _volt_watt_day_failure_share(site_days)
+        measured_only_day = share.isna() & (
+            site_days["n_volt_watt_nonconformant_measured_only"] > 0
+        )
+        return (share > DAY_FAILURE_THRESHOLD).fillna(False) | measured_only_day
+    return site_days["n_volt_watt_failures"] > 0
+
+
+def find_case_days(
+    site_days: pandas.DataFrame, case: str, cohort: str | None = None
+) -> pandas.DataFrame:
+    """
+    Site-days of one kind (CASES), most telling first, with the columns that
+    show why each day matched. Cases needing the estimate return nothing (with
+    a ValueError) if the site-day table has no curtailment columns.
+    """
+    if case not in CASES:
+        raise ValueError(f"case must be one of {sorted(CASES)}")
+    needs_estimate = CASES[case].startswith("*")
+    if needs_estimate and "joint_loss_kwh" not in site_days.columns:
+        raise ValueError(
+            f"Case '{case}' needs the estimate: set ESTIMATE_SOURCE and use the "
+            "tables of a run with it (notebook 04)."
+        )
+    days = site_days if cohort is None else site_days.loc[site_days["cohort"] == cohort]
+    volt_var_working = days["volt_var_day_outcome"] == "conformant"
+    volt_var_failing = days["volt_var_day_outcome"] == "non-conformant"
+    volt_watt_working = _volt_watt_working(days)
+    volt_watt_failing = _volt_watt_failing(days)
+    if case == "both_working_with_curtailment":
+        chosen, order = (
+            volt_var_working & volt_watt_working & (days["joint_loss_kwh"] > 0),
+            "joint_loss_kwh",
+        )
+    elif case == "volt_var_working_volt_watt_failing":
+        chosen, order = volt_var_working & volt_watt_failing, "n_volt_watt_failures"
+    elif case == "volt_watt_working_volt_var_failing":
+        chosen, order = (
+            volt_var_failing & volt_watt_working,
+            "binding_limit_volt_watt_loss_kwh",
+        )
+    elif case == "both_failing":
+        chosen, order = volt_var_failing & volt_watt_failing, "n_volt_watt_failures"
+    elif case == "volt_var_sets_curtailment":
+        chosen, order = (
+            days["binding_limit_volt_var_loss_kwh"] > 0,
+            "binding_limit_volt_var_loss_kwh",
+        )
+    elif case == "volt_watt_sets_curtailment":
+        chosen, order = (
+            days["binding_limit_volt_watt_loss_kwh"] > 0,
+            "binding_limit_volt_watt_loss_kwh",
+        )
+    elif case == "should_have_curtailed":
+        chosen, order = (
+            days["should_have_curtailed_but_did_not_kwh"] > 0,
+            "should_have_curtailed_but_did_not_kwh",
+        )
+    elif case == "volt_var_ok_if_volt_watt_had_acted":
+        chosen, order = (
+            days["n_volt_var_conformant_if_volt_watt_had_acted"] > 0,
+            "n_volt_var_conformant_if_volt_watt_had_acted",
+        )
+    else:  # active_power_priority
+        chosen, order = (
+            days["n_active_power_priority_suspect"] > 0,
+            "n_active_power_priority_suspect",
+        )
+    shown = [
+        column
+        for column in (
+            "site_id",
+            "day",
+            "cohort",
+            "maximum_voltage",
+            "volt_var_day_outcome",
+            "n_zone_a",
+            "n_zone_a_failures",
+            "n_volt_watt_exposed",
+            "n_volt_watt_failures",
+            "n_volt_watt_conformant",
+            "n_with_estimate",
+            "available_energy_kwh",
+            "joint_loss_kwh",
+            "binding_limit_volt_var_loss_kwh",
+            "binding_limit_volt_watt_loss_kwh",
+            "should_have_curtailed_but_did_not_kwh",
+            "over_curtailment_kwh",
+            "n_volt_var_conformant_if_volt_watt_had_acted",
+            "n_active_power_priority_suspect",
+        )
+        if column in days.columns
+    ]
+    return (
+        days.loc[chosen, shown]
+        .sort_values(order, ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def case_counts(
+    site_days: pandas.DataFrame, cohort: str | None = None
+) -> pandas.DataFrame:
+    """How many site-days match each case (cases needing the estimate need its columns)."""
+    rows = []
+    for case, description in CASES.items():
+        try:
+            count = len(find_case_days(site_days, case, cohort))
+        except ValueError:
+            count = None
+        rows.append({"case": case, "site_days": count, "description": description})
+    return pandas.DataFrame(rows)
+
+
+def day_curtailment(assessed_day: pandas.DataFrame, settings) -> pandas.DataFrame:
+    """
+    The day's curtailment energy (kWh) and estimate coverage, by method, for
+    one assessed site-day (needs the estimate; zeros without it).
+    """
+    from vv_vw_joint.lib import curtailment
+
+    site = curtailment.site_curtailment(
+        assessed_day, settings, by=("site_id", "day")
+    ).iloc[0]
+    rows = {
+        "intervals (valid)": site["n_valid"],
+        "intervals with an estimate": site["n_with_estimate"],
+        "available energy, from the estimate capped at the rating (kWh)": site[
+            "available_energy"
+        ],
+        "measured energy (kWh)": site["measured_energy"],
+        "clipped, estimate above the rating (kWh)": site["clipped_energy"],
+        "curtailment required by the two modes (kWh)": site["joint_loss"],
+        "  set by Volt-VAr, binding limit (kWh)": site["binding_limit_volt_var_loss"],
+        "  set by Volt-Watt, binding limit (kWh)": site["binding_limit_volt_watt_loss"],
+        "Volt-VAr alone (kWh)": site["volt_var_alone_loss"],
+        "Volt-Watt alone (kWh)": site["volt_watt_alone_loss"],
+        "over-curtailment, P below expected (kWh)": site["over_curtailment"],
+        "should have curtailed, P above expected (kWh)": site[
+            "should_have_curtailed_but_did_not"
+        ],
+    }
+    return pandas.Series(rows, name="value").to_frame()
+
+
 def _percent(values, rating):
     return 100.0 * values / rating
 
@@ -127,8 +328,10 @@ def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
             ).round(1),
             "Volt-Watt state": assessed_day["volt_watt_state"],
             # Joint
-            "circle limit (%)": _percent(assessed_day["circle_limit"], rating).round(1),
-            "available power, estimate (%)": _percent(
+            "power circle limit (%)": _percent(
+                assessed_day["circle_limit"], rating
+            ).round(1),
+            "available power estimate, Stage 1 GHI (%)": _percent(
                 assessed_day["available_power_estimate"], rating
             ).round(1),
             "clipped power (%)": _percent(assessed_day["clipped_power"], rating).round(
@@ -176,6 +379,68 @@ def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
         ):
             table[label] = _percent(split[column], rating).round(1)
     return table
+
+
+#: Site metadata shown by site_metadata_table, with readable labels, in order.
+#: Latitude and longitude are added only with include_coordinates=True
+#: (they can pinpoint a home; notebook outputs are stripped before commits).
+SITE_METADATA_LABELS = {
+    "state": "state",
+    "postcode": "postcode",
+    "dnsp_name": "network (DNSP)",
+    "manufacturer": "inverter manufacturer",
+    "model": "inverter model",
+    "inverter_count": "number of inverters",
+    "n_pv_phases": "PV phases (circuits)",
+    "n_load_phases": "load phases",
+    "ac_capacity_kw": "AC capacity, recorded (kW)",
+    "dc_capacity_kw": "DC capacity (panels), recorded (kW)",
+    "s_99": "s_99, 99th percentile of apparent power (kVA)",
+    "export_limit_kw": "export limit, user-entered (kW)",
+    "flex_export_detected": "flexible export detected (flat-P heuristic)",
+    "pv_install_date": "PV install date",
+    "monitoring_start": "monitoring start",
+    "first_seen": "first seen in the data",
+    "last_seen": "last seen in the data",
+}
+
+
+def site_metadata_table(
+    site_id, settings=None, include_coordinates: bool = False
+) -> pandas.DataFrame:
+    """
+    One site's metadata from the local store (ami_site_metadata.parquet), one
+    row per field with readable labels, plus the DC/AC ratio, s_99 over the AC
+    capacity, the rating the settings use, and whether the export-limit
+    exclusion in the settings would drop the site.
+    include_coordinates: also show latitude and longitude (off by default).
+    """
+    from vv_vw_joint.lib import data
+
+    metadata = data.site_metadata()
+    row = metadata.loc[metadata["site_id"] == int(site_id)]
+    if row.empty:
+        raise ValueError(f"Site {site_id} is not in the local site metadata.")
+    site = row.iloc[0]
+    values = {
+        label: site[column]
+        for column, label in SITE_METADATA_LABELS.items()
+        if column in row.columns
+    }
+    if include_coordinates:
+        values["latitude"] = site.get("latitude")
+        values["longitude"] = site.get("longitude")
+    ac_capacity = site.get("ac_capacity_kw")
+    if ac_capacity and ac_capacity > 0:
+        values["DC/AC ratio"] = round(float(site["dc_capacity_kw"]) / ac_capacity, 2)
+        values["s_99 / AC capacity"] = round(float(site["s_99"]) / ac_capacity, 2)
+    if settings is not None:
+        values["rating used (settings.rating_basis)"] = (
+            f"{settings.rating_basis} = {site[data._rating_column(settings)]}"
+        )
+        excluded = bool(data.export_limited_sites(row, settings).iloc[0])
+        values["excluded as export-limited (settings)"] = excluded
+    return pandas.Series(values, name="value").to_frame()
 
 
 def save_day_table(

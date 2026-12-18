@@ -40,7 +40,7 @@ vv_vw_joint/
     summaries.py         site results (conformance frequency, required response rate), site-day table
     pipeline.py          month runs in chunks of sites (with or without the estimate); parity check
     curtailment.py       curtailment energy per site and site-day; fleet tables by method, balance, group
-    explorer.py          candidate site-days, the day table (xlsx)
+    explorer.py          site-days by case, the day table (xlsx), the day's curtailment, site metadata
     plots.py             limits against voltage, 3-D operating surface, site-day joint panel
   notebooks/             orchestrators only (outputs stripped)
     01_joint_requirement_walkthrough.ipynb   rules, no data
@@ -54,14 +54,14 @@ vv_vw_joint/
 ## The model, per interval
 
 ```
-expected active power = min(available power, circle limit, Volt-Watt cap)
+expected active power = min(available power, power circle limit, Volt-Watt cap)
 ```
 
 - **Available power**: an estimate of what the sun allows (Stage 1 GHI model for
   now; any source with site, time and power can replace it), **capped at the
   rating**. The part above the rating is clipping, reported in its own column
   (`clipped_power`), never as curtailment.
-- **Circle limit**: `sqrt(rating² − Q²)`, the room left for P once Q is delivered
+- **Power circle limit** (`circle_limit` in the code): `sqrt(rating² − Q²)`, the room left for P once Q is delivered
   (reactive power priority, Cl. 3.3.2.3). Q is the measured Q by default
   ("as operated"); the curve Q is available, or both.
 - **Volt-Watt cap**: the Volt-Watt curve at the voltage (Table 3.6).
@@ -144,8 +144,10 @@ read for one site. `lib/estimate.py`, in three steps so the cost is seen first:
 
 1. `estimate_sql(month, site_ids)`: the two UTC partitions an AEST month touches
    (`year_p`, `month_p`), three columns, the local sites only.
-2. `estimate_scan_preview(month)`: free (Glue and S3 listings, no query); the
-   size of the partitions' files, an upper bound on the scan.
+2. `estimate_scan_preview(month)`: free (no query). The table is Iceberg, so
+   Glue holds no partitions; the check lists the data files under the two month
+   folders on S3 (upper bound), and reads a few Parquet footers for the share of
+   the three columns (expected scan).
 3. `pull_estimate(month, site_ids, allow_athena=True)`: refuses without
    `allow_athena=True`; writes `cache/estimate_<source>_<month>.parquet` chunk by
    chunk; a cached month is never pulled again.

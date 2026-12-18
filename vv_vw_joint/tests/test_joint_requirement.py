@@ -244,3 +244,20 @@ def test_operating_surface_is_the_lowest_limit():
     row = numpy.argmin(numpy.abs(surface["reactive_power_percent"][:, 0] - 0.0))
     assert maximum[row, column] == pytest.approx(100.0)
     assert surface["binding_limit"][row, column] == "none"
+
+
+def test_band_given_volt_watt_ignores_the_estimate_and_the_circle():
+    """
+    The band "given Volt-Watt" is read at min(measured P, Volt-Watt cap): an
+    estimate above measured P, or a circle below it, must not move it.
+    """
+    # 250 V, no Volt-Watt (cap 100%), estimate well above measured P.
+    no_volt_watt = joint_requirement(250.0, 0.5, -0.30, 1.0, SOLAR_ANALYTICS, 0.9).iloc[
+        0
+    ]
+    assert no_volt_watt["active_power_given_volt_watt"] == pytest.approx(0.5)
+    assert not no_volt_watt["volt_watt_changed_volt_var_band"]
+    # 258 V, measured P above the cap: the band moves to the cap.
+    above_cap = joint_requirement(258.0, 0.75, 0.0, 1.0, SOLAR_ANALYTICS).iloc[0]
+    assert above_cap["active_power_given_volt_watt"] == pytest.approx(1 - (0.8 / 7) * 5)
+    assert above_cap["volt_watt_changed_volt_var_band"]

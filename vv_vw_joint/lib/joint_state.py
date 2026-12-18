@@ -21,7 +21,8 @@ pipeline; tolerances from the settings):
   volt_var_zone_at_expected_power, volt_var_category_at_expected_power,
   volt_var_state_at_expected_power
                       the same, with the zone and band read at the expected
-                      active power (what P should be given Volt-Watt).
+                      active power: what P should be given Volt-Watt,
+                      min(measured P, Volt-Watt cap).
                       settings.volt_var_band_power chooses which set the site
                       results use ("measured" by default).
   volt_var_conformant_if_volt_watt_had_acted
@@ -167,11 +168,8 @@ def assess_intervals(
     volt_var_state[valid & inside & (zone != "A")] = "not_required"
     volt_var_state[valid & ~inside] = "nonconformant"
 
-    power_for_expected_band = numpy.where(
-        numpy.isnan(requirement["expected_active_power"].to_numpy()),
-        requirement["expected_active_power_without_estimate"].to_numpy(),
-        requirement["expected_active_power"].to_numpy(),
-    )
+    # Zone and band at what P should be given Volt-Watt: min(measured P, cap).
+    power_for_expected_band = requirement["active_power_given_volt_watt"].to_numpy()
     category_at_expected = numpy.full(len(frame), None, dtype=object)
     zone_at_expected = numpy.full(len(frame), None, dtype=object)
     if valid.any():

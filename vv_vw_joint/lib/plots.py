@@ -27,7 +27,12 @@ def _shade_binding_limit(axis, limits: pandas.DataFrame, with_labels: bool) -> N
     voltage = limits["voltage"]
     lowest, highest = axis.get_ylim()
     for label, colour, hatch, name in (
-        ("circle", palette.MECHANISM["voltvar"], None, "Circle sets P (Volt-VAr)"),
+        (
+            "circle",
+            palette.MECHANISM["voltvar"],
+            None,
+            "Power circle limit sets P (Volt-VAr)",
+        ),
         ("volt_watt", palette.MECHANISM["voltwatt"], "//", "Volt-Watt cap sets P"),
     ):
         mask = (limits["binding_limit"] == label).to_numpy()
@@ -169,7 +174,7 @@ def plot_active_power_limits(limits: pandas.DataFrame, title: str | None = None)
         limits["circle_limit_percent"],
         color=volt_var_colour,
         linestyle="--",
-        label="Circle limit: √(100² − Q_curve²)",
+        label="Power circle limit: √(100² − Q_curve²)",
     )
     active_axis.plot(
         voltage,
@@ -267,7 +272,7 @@ def plot_operating_surface(
     )
 
     legend_items = [
-        Patch(color=colours["circle"], label="Circle sets P (Volt-VAr)"),
+        Patch(color=colours["circle"], label="Power circle limit sets P (Volt-VAr)"),
         Patch(color=colours["volt_watt"], label="Volt-Watt cap sets P"),
         Patch(color=colours["none"], label="Sun sets P (nothing curtailed)"),
     ]
@@ -364,7 +369,7 @@ VOLT_WATT_STATE_LEGEND = {
     "not_required": (
         palette.VOLTWATT_CATEGORY["sun_limited"],
         None,
-        "not required (sun-limited: estimate at or below the ceiling)",
+        "not required (estimate at or below the ceiling with tolerances)",
     ),
     "unknown": (
         palette.VOLTWATT_CATEGORY["no_counterfactual"],
@@ -416,6 +421,8 @@ def plot_site_day_joint(
     day_frame: pandas.DataFrame,
     day_info: dict,
     title: str | None = None,
+    figsize: tuple[float, float] | None = None,
+    estimate_label: str = "Available power estimate (Stage 1 GHI model; never below measured P)",
 ):
     """
     One site-day, four panels sharing time. The first three ARE the standard
@@ -426,7 +433,7 @@ def plot_site_day_joint(
     1. Voltage: the standard panel, unchanged.
     2. Active power: the standard panel (P, Volt-Watt curve, permitted ceiling
        band, 20% gate, 100% rating), plus
-         - circle limit: room left for P after the measured Q (Volt-VAr colour, dashed);
+         - power circle limit: room left for P after the measured Q (Volt-VAr colour, dashed);
          - expected P: what P should be, min(available, circle, cap), or without
            the estimate min(measured P, circle, cap) (black, dash-dot).
     3. Reactive power: the standard panel (Q, accepted band at measured P,
@@ -441,6 +448,7 @@ def plot_site_day_joint(
     with), like the joint additions and the states.
     Each panel's legend is boxed underneath it. When saving, use
     figure.savefig(path, bbox_inches="tight").
+    estimate_label: legend text for the available-power estimate line.
     Returns the matplotlib figure.
     """
     from matplotlib.lines import Line2D
@@ -477,7 +485,7 @@ def plot_site_day_joint(
     figure, (voltage_axis, active_axis, reactive_axis, state_axis) = pyplot.subplots(
         4,
         1,
-        figsize=(12, 17),
+        figsize=figsize or (12, 17),
         sharex=True,
         layout="constrained",
         gridspec_kw={"height_ratios": [1.3, 2.0, 2.4, 0.5]},
@@ -498,7 +506,7 @@ def plot_site_day_joint(
         linestyle="--",
         linewidth=1.0,
         zorder=5,
-        label="Circle limit: room for P after measured Q (Volt-VAr)",
+        label="Power circle limit: room for P after measured Q (Volt-VAr)",
     )
     if joint["available_power_estimate"].notna().any():
         active_axis.plot(
@@ -511,7 +519,7 @@ def plot_site_day_joint(
         )
         expected_column, expected_label = (
             "expected_active_power",
-            "Expected P = min(available, circle, cap)",
+            "Expected P = min(available, power circle limit, Volt-Watt cap)",
         )
         # The joint loss (available - expected P), coloured by the limit that
         # sets P (binding limit, the headline attribution).
@@ -551,12 +559,12 @@ def plot_site_day_joint(
                 [],
                 color=palette.QUANTITY["potential"],
                 linestyle="--",
-                label="Available power (estimate)",
+                label=estimate_label,
             ),
             Patch(
                 facecolor=palette.MECHANISM["voltvar"],
                 alpha=0.35,
-                label="Curtailment required, set by the circle (Volt-VAr)",
+                label="Curtailment required, set by the power circle limit (Volt-VAr)",
             ),
             Patch(
                 facecolor=palette.MECHANISM["voltwatt"],
@@ -569,7 +577,7 @@ def plot_site_day_joint(
     else:
         expected_column, expected_label = (
             "expected_active_power_without_estimate",
-            "Expected P without estimate = min(measured P, circle, cap)",
+            "Expected P without estimate = min(measured P, power circle limit, Volt-Watt cap)",
         )
         extra = []
     (expected_line,) = active_axis.plot(

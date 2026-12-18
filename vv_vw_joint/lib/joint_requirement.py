@@ -6,12 +6,12 @@ When both modes run at once (AS/NZS 4777.2:2020 Cl. 3.3.2.1, same priority level
 in Table 2.6), the active power an inverter should deliver is the lowest of
 three limits:
 
-    expected active power = min(available power, circle limit, Volt-Watt cap)
+    expected active power = min(available power, power circle limit, Volt-Watt cap)
 
   - available power: what the sun allows (an estimate, e.g. the GHI model),
     capped at the rating. Anything above the rating is clipping, not
     curtailment, and is kept in its own column (`clipped_power`).
-  - circle limit: the room left for active power inside the rating once the
+  - power circle limit: the room left for active power inside the rating once the
     reactive power is delivered, sqrt(rating^2 - Q^2) (reactive power priority,
     Cl. 3.3.2.3).
   - Volt-Watt cap: the Volt-Watt curve at the voltage (Table 3.6, Australia A:
@@ -194,10 +194,14 @@ def joint_requirement(
       volt_var_zone                            A/B/C/D (shared rules, tolerances)
       volt_var_band_lower_measured_power       accepted Q band at measured P
       volt_var_band_upper_measured_power
-      volt_var_band_lower_expected_power       accepted Q band at expected P
-      volt_var_band_upper_expected_power       (expected P with the estimate,
-                                               or without it where missing)
-      volt_watt_changed_volt_var_band          the two bands differ
+      active_power_given_volt_watt             min(measured P, Volt-Watt cap):
+                                               what P should be given Volt-Watt
+                                               (Volt-Watt only lowers P; no
+                                               estimate, no circle)
+      volt_var_band_lower_expected_power       accepted Q band at that P
+      volt_var_band_upper_expected_power
+      volt_watt_changed_volt_var_band          the two bands differ (only where
+                                               measured P is above the cap)
       volt_watt_ceiling                        Volt-Watt conformance ceiling
                                                (curve at V - V tol, + P tol)
       volt_watt_exposed                        ceiling below the rating
@@ -265,9 +269,10 @@ def joint_requirement(
         active_tolerance,
         voltage_tolerance,
     )
-    power_for_expected_band = numpy.where(
-        numpy.isnan(expected), expected_without_estimate, expected
-    )
+    # The band "given Volt-Watt" is read at measured P lowered to the
+    # Volt-Watt cap: Volt-Watt can only lower P, so neither the estimate (which
+    # can sit above measured P) nor the circle (a Volt-VAr limit) enters it.
+    power_for_expected_band = numpy.minimum(measured_generation, cap)
     band_lower_expected, band_upper_expected = vvar_band(
         voltage_for_requirement,
         power_for_expected_band,
@@ -305,6 +310,7 @@ def joint_requirement(
             "expected_active_power": expected,
             "expected_active_power_required_reactive_power": expected_required,
             "expected_active_power_without_estimate": expected_without_estimate,
+            "active_power_given_volt_watt": power_for_expected_band,
             "binding_limit": binding_limit(available_power, circle_chosen, cap, rating),
             "binding_limit_required_reactive_power": binding_limit(
                 available_power, circle_required, cap, rating

@@ -41,6 +41,15 @@ SITE_THRESHOLD = 0.10  # share of failures (10% rule) = conformance of at least 
 VOLT_WATT_MINIMUM_RESPONSE_REQUIRED = CONFORMANCE["VW_MIN_RESPONSE_REQUIRED_INTERVALS"]
 FREQUENCY_MINIMUM_VALID_INTERVALS = CONFORMANCE["FREQUENCY_MIN_VALID_INTERVALS"]
 
+#: Volt-Watt states counted per day in the site-day table.
+VOLT_WATT_DAY_STATES = (
+    "conformant",
+    "nonconformant_confirmed",
+    "nonconformant_measured_only",
+    "not_required",
+    "unknown",
+)
+
 FLAG_COLUMNS = (
     "volt_watt_changed_volt_var_band",
     "volt_var_conformant_if_volt_watt_had_acted",
@@ -256,6 +265,11 @@ def site_day_table(
     valid["volt_watt_failure"] = valid["volt_watt_state"].isin(
         ["nonconformant_confirmed", "nonconformant_measured_only"]
     )
+    valid["zone_a_conformant"] = valid["zone_a"] & (
+        valid[columns["state"]] == "conformant"
+    )
+    for state in VOLT_WATT_DAY_STATES:
+        valid[f"volt_watt_{state}"] = valid["volt_watt_state"] == state
     grouped = valid.groupby(["site_id", "day"])
     table = grouped.agg(
         cohort=("cohort", "first"),
@@ -264,6 +278,11 @@ def site_day_table(
         n_zone_a_failures=("zone_a_failure", "sum"),
         n_volt_watt_exposed=("volt_watt_exposed_interval", "sum"),
         n_volt_watt_failures=("volt_watt_failure", "sum"),
+        n_zone_a_conformant=("zone_a_conformant", "sum"),
+        **{
+            f"n_volt_watt_{state}": (f"volt_watt_{state}", "sum")
+            for state in VOLT_WATT_DAY_STATES
+        },
         maximum_voltage=("voltage", "max"),
         **{f"n_{flag}": (flag, "sum") for flag in FLAG_COLUMNS},
     ).reset_index()

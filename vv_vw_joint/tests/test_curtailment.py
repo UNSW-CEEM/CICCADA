@@ -146,3 +146,48 @@ def test_site_day_table_and_groups(assessed):
     assert by_ratio.loc[0, "dc_ac_ratio"] == "[1.2, 1.3)"
     with pytest.raises(ValueError):
         curtailment.by_group(site, "dc_ac_ratio")
+
+
+def test_case_days_and_day_curtailment(assessed):
+    from vv_vw_joint.lib import explorer
+    from vv_vw_joint.lib.summaries import site_day_table
+
+    days = site_day_table(assessed).merge(
+        curtailment.site_day_curtailment(assessed, SOLAR_ANALYTICS),
+        on=["site_id", "day"],
+    )
+    assert "n_volt_watt_conformant" in days.columns
+    counts = explorer.case_counts(days)
+    assert set(counts["case"]) == set(explorer.CASES)
+    volt_watt_days = explorer.find_case_days(days, "volt_watt_sets_curtailment")
+    assert (
+        len(volt_watt_days) == 1
+        and volt_watt_days.loc[0, "binding_limit_volt_watt_loss_kwh"] > 0
+    )
+    with pytest.raises(ValueError):
+        explorer.find_case_days(
+            days.drop(columns=["joint_loss_kwh"]), "volt_watt_sets_curtailment"
+        )
+    with pytest.raises(ValueError):
+        explorer.find_case_days(days, "not_a_case")
+    summary = explorer.day_curtailment(assessed, SOLAR_ANALYTICS)
+    site = curtailment.site_curtailment(assessed, SOLAR_ANALYTICS).iloc[0]
+    assert summary.loc[
+        "curtailment required by the two modes (kWh)", "value"
+    ] == pytest.approx(site["joint_loss"])
+
+
+def test_volt_watt_working_needs_the_ten_percent_rule():
+    """One response and many failures on a day is failing, not working."""
+    from vv_vw_joint.lib import explorer
+
+    days = pandas.DataFrame(
+        {
+            "n_volt_watt_conformant": [1, 19, 0, 0],
+            "n_volt_watt_nonconformant_confirmed": [40, 1, 0, 0],
+            "n_volt_watt_nonconformant_measured_only": [13, 0, 5, 0],
+            "n_volt_watt_failures": [53, 1, 5, 0],
+        }
+    )
+    assert explorer._volt_watt_working(days).tolist() == [False, True, False, False]
+    assert explorer._volt_watt_failing(days).tolist() == [True, False, True, False]
