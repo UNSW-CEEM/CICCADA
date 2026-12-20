@@ -37,7 +37,8 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_NAME,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
-    build_method_conformance_final_table,
+    add_overall_conformance_category,
+    build_local_conformance_final_table,
     build_sola_conformance_exclusions,
     build_sola_site_conformance,
     write_sola_threshold_distribution_plots,
@@ -258,6 +259,8 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
             pl.col("ov1_threshold_used").alias("ov1_calculated_threshold_used"),
             "los_lowest_disconnect_voltage",
             "ov1_lowest_disconnect_voltage",
+            "los_cluster_type",
+            "ov1_cluster_type",
             pl.col("los_responsible_count").alias("los_calculated_responsible_count"),
             pl.col("los_conformant_count").alias("los_calculated_conformant_count"),
             pl.col("los_conformance_pct").alias("los_calculated_conformance_pct"),
@@ -349,6 +352,7 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         on=["site_id", "threshold_method"],
         how="inner",
     )
+    site_conformance = add_overall_conformance_category(site_conformance)
     site_conformance_rows.append(site_conformance)
 
     calculated_distribution = phase_b_calculated["site_conformance"].select(
@@ -482,7 +486,8 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         f"[{site_index}/{len(candidate_site_ids)}] site {site_id} "
         f"LOS={conformance['los_disconnect_supported_conformance_pct']} "
         f"OV1={conformance['ov1_disconnect_supported_conformance_pct']} "
-        f"PASS={conformance['overall_disconnect_supported_pass']}"
+        f"PASS={conformance['overall_disconnect_supported_pass']} "
+        f"CATEGORY={conformance['overall_conformance_category']}"
     )
 
 results = {
@@ -523,7 +528,7 @@ results = {
 CONFORMANCE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 site_conformance = build_sola_site_conformance(results)
 conformance_exclusions = build_sola_conformance_exclusions(results)
-site_conformance_final_table = build_method_conformance_final_table(site_conformance)
+site_conformance_final_table = build_local_conformance_final_table(site_conformance)
 site_conformance.write_csv(CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_NAME)
 results["site_conformance_time_distribution"].write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME

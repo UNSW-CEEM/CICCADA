@@ -63,6 +63,14 @@ SITE_CONFORMANCE_SCHEMA = {
     "overall_lowest_disconnect_pass": pl.Boolean,
 }
 
+# The Trino runners still use SITE_CONFORMANCE_SCHEMA for their existing tables.
+LOCAL_SITE_CONFORMANCE_SCHEMA = {
+    **SITE_CONFORMANCE_SCHEMA,
+    "los_cluster_type": pl.Utf8,
+    "ov1_cluster_type": pl.Utf8,
+    "overall_conformance_category": pl.Utf8,
+}
+
 SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA = {
     "site_id": pl.Int64,
     "threshold_method": pl.Utf8,
@@ -226,11 +234,32 @@ def build_site_conformance_table(
     )
 
 
+def add_overall_conformance_category(site_conformance):
+    """Classify local sites without changing any Phase B pass flags."""
+    high_variability = pl.any_horizontal(
+        pl.col("los_cluster_type") == "multimodal",
+        pl.col("ov1_cluster_type") == "multimodal",
+    ).fill_null(False)
+    supported = pl.col("overall_disconnect_supported_pass")
+    return site_conformance.with_columns(
+        pl.when(high_variability)
+        .then(pl.lit("non_conformant_variability"))
+        .when(supported & pl.col("overall_calculated_pass"))
+        .then(pl.lit("conformant"))
+        .when(supported)
+        .then(pl.lit("conformant_erratic"))
+        .when(~supported)
+        .then(pl.lit("non_conformant"))
+        .otherwise(pl.lit("unassessed"))
+        .alias("overall_conformance_category")
+    )
+
+
 def build_sola_site_conformance(results):
     site_conformance = results["site_conformance"]
     site_thresholds = results["site_thresholds"]
     if site_conformance.is_empty() and site_thresholds.is_empty():
-        return pl.DataFrame(schema=SITE_CONFORMANCE_SCHEMA)
+        return pl.DataFrame(schema=LOCAL_SITE_CONFORMANCE_SCHEMA)
     if site_conformance.is_empty() or site_thresholds.is_empty():
         raise ValueError(
             "SolA conformance and threshold tables must contain the same sites."
@@ -251,8 +280,8 @@ def build_sola_site_conformance(results):
         )
 
     return (
-        site_conformance.select(list(SITE_CONFORMANCE_SCHEMA))
-        .cast(SITE_CONFORMANCE_SCHEMA, strict=False)
+        site_conformance.select(list(LOCAL_SITE_CONFORMANCE_SCHEMA))
+        .cast(LOCAL_SITE_CONFORMANCE_SCHEMA, strict=False)
         .sort("site_id")
     )
 
@@ -330,6 +359,56 @@ def build_site_conformance_tod_distribution(timestamp_detail):
         .select(list(SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA))
         .cast(SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA, strict=False)
         .sort(["site_id", "time_of_day_bin"])
+    )
+
+
+def build_local_conformance_final_table(site_conformance):
+    """Summarize local categories using each case's own assessed sites."""
+    category = pl.col("overall_conformance_category")
+    high_variability = category == "non_conformant_variability"
+
+    def summarize(case):
+        passed = pl.col(f"overall_{case}_pass")
+        assessed = passed.is_not_null()
+        conformant = passed.fill_null(False) & ~high_variability
+        erratic = (
+            category == "conformant_erratic"
+            if case == "disconnect_supported"
+            else pl.lit(False)
+        )
+        return site_conformance.group_by("threshold_method", maintain_order=True).agg(
+            pl.lit(case).alias("Case"),
+            pl.col("site_id").n_unique().alias("Eligible Sites After Filtering"),
+            assessed.sum().alias("Sites Assessed"),
+            (~assessed).sum().alias("Unassessed Sites"),
+            (conformant & ~erratic).sum().alias("Conformant Sites"),
+            (conformant & erratic).sum().alias("Conformant (Erratic) Sites"),
+            (assessed & high_variability)
+            .sum()
+            .alias("Non-Conformant (High Variability) Sites"),
+            (~passed & ~high_variability).sum().alias("Non-Conformant Sites"),
+            conformant.sum().alias("Total Conformant Sites"),
+            (assessed & ~conformant).sum().alias("Total Non-Conformant Sites"),
+        )
+
+    cases = ("calculated", "disconnect_supported", "lowest_disconnect")
+    percentage_labels = {
+        "Conformant Sites": "Conformant",
+        "Conformant (Erratic) Sites": "Conformant (Erratic)",
+        "Non-Conformant (High Variability) Sites": "Non-Conformant (High Variability)",
+        "Non-Conformant Sites": "Non-Conformant",
+        "Total Non-Conformant Sites": "Total Non-Conformance",
+        "Total Conformant Sites": "Total Conformance",
+    }
+    return (
+        pl.concat([summarize(case) for case in cases])
+        .rename({"threshold_method": "Method Used"})
+        .with_columns(
+            (pl.col(count) / pl.col("Sites Assessed") * 100.0)
+            .round(2)
+            .alias(f"{label} Percentage (% of Assessed)")
+            for count, label in percentage_labels.items()
+        )
     )
 
 
