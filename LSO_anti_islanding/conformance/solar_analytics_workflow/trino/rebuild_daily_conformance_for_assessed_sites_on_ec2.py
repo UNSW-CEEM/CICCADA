@@ -30,6 +30,7 @@ from solar_analytics_workflow.config import (
     DAY_END,
     DAY_EXTRACTION_START,
     LOCAL_TIMEZONE,
+    MAX_DISCONNECT_EDGE_GAP_SECONDS,
     PRIMARY_PHASE_B_METHOD,
 )
 from solar_analytics_workflow.data_cleaning import (
@@ -400,6 +401,7 @@ try:
                 site["site_id"],
                 prepared_site_days,
                 s_rated,
+                max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
             )
             phase_b_calculated = run_phase_b_for_site(
                 site["site_id"],

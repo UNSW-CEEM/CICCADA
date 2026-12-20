@@ -23,6 +23,7 @@ from solar_analytics_workflow.config import (
     DAY_EXTRACTION_START,
     GENERATE_SITE_PLOTS,
     LOCAL_TIMEZONE,
+    MAX_DISCONNECT_EDGE_GAP_SECONDS,
     PLOT_NO_RESPONSIBLE_TIMESTAMP_DAYS,
     PRIMARY_PHASE_B_METHOD,
     SAVE_SITE_LEVEL_VARIOUS_VOLTAGES,
@@ -599,6 +600,7 @@ with local_trino_engine(
                 site["site_id"],
                 prepared_site_days,
                 s_rated,
+                max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
             )
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
                 site_level_various_voltage_rows.append(

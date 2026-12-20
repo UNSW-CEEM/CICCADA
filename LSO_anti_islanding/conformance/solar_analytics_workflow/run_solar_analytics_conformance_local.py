@@ -19,6 +19,7 @@ from solar_analytics_workflow.config import (
     DAY_END,
     DAY_EXTRACTION_START,
     GENERATE_SITE_PLOTS,
+    MAX_DISCONNECT_EDGE_GAP_SECONDS,
     MAX_PV_SITE_NET_CIRCUITS,
     PLOT_NO_RESPONSIBLE_TIMESTAMP_DAYS,
     PRIMARY_PHASE_B_METHOD,
@@ -210,7 +211,12 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         for day_info in eligible_analysis_days
     ]
 
-    phase_a = run_phase_a_for_site(site_id, prepared_site_days, s_rated)
+    phase_a = run_phase_a_for_site(
+        site_id,
+        prepared_site_days,
+        s_rated,
+        max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
+    )
     site_threshold_rows.append(phase_a["site_thresholds"])
     site_level_various_voltage_rows.append(phase_a["site_level_various_voltages"])
     if not phase_a["records"].is_empty():

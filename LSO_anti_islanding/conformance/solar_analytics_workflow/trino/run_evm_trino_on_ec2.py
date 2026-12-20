@@ -23,6 +23,7 @@ from solar_analytics_workflow.config import (
     DAY_END,
     DAY_EXTRACTION_START,
     LOCAL_TIMEZONE,
+    MAX_DISCONNECT_EDGE_GAP_SECONDS,
     PHASE_B_METHODS,
     PRIMARY_PHASE_B_METHOD,
     SAVE_SITE_LEVEL_VARIOUS_VOLTAGES,
@@ -485,6 +486,7 @@ try:
                 site["site_id"],
                 prepared_site_days,
                 s_rated,
+                max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
             )
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
                 site_level_various_voltage_rows.append(
