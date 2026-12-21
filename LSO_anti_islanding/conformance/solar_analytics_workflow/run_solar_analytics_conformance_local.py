@@ -456,11 +456,7 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         GENERATE_SITE_PLOTS
         and conformance["overall_disconnect_supported_pass"] is not None
     ):
-        plot_folder = (
-            "conformant"
-            if conformance["overall_disconnect_supported_pass"] is True
-            else "non_conformant"
-        )
+        overall_category = conformance["overall_conformance_category"]
         for day_info in prepared_site_days:
             evaluated_day = evaluate_conformance_for_day(
                 day_info["signal_frame"],
@@ -487,14 +483,14 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
                 ov1_lowest_disconnect_voltage=conformance[
                     "ov1_lowest_disconnect_threshold_used"
                 ],
-                overall_pass=conformance["overall_disconnect_supported_pass"],
+                overall_category=overall_category,
                 plot_no_responsible_timestamp_days=(PLOT_NO_RESPONSIBLE_TIMESTAMP_DAYS),
                 save_path=(
                     CONFORMANCE_OUTPUT_DIR
                     / "overall_site_plots"
-                    / plot_folder
+                    / overall_category
                     / f"Site_{site_id}_Day_"
-                    f"{day_info['analysis_date']}_{plot_folder}.png"
+                    f"{day_info['analysis_date']}_{overall_category}.png"
                 ),
             )
 

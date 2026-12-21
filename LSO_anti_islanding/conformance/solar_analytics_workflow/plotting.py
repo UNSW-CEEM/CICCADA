@@ -94,14 +94,17 @@ def plot_site_conformance_day(
     p_rated: float,
     lso_threshold: float | None,
     ov1_threshold: float | None,
-    overall_pass,
+    overall_pass: bool | None = None,
+    overall_category: str | None = None,
     los_lowest_disconnect_voltage: float | None = None,
     ov1_lowest_disconnect_voltage: float | None = None,
     plot_no_responsible_timestamp_days: bool = False,
     save_path: str | Path | None = None,
 ):
-    """
-    Plot a single site-day using a shared two-panel conformance layout.
+    """Plot one site-day with its overall site classification.
+
+    The local runner supplies overall_category. Trino supplies overall_pass
+    and keeps its existing labels and figure size.
     """
     if df.is_empty():
         return
@@ -195,7 +198,8 @@ def plot_site_conformance_day(
     is_single_phase = len(power_cols) == 1
 
     if is_single_phase:
-        fig, ax_main = plt.subplots(1, 1, figsize=(14, 6), sharex=True)
+        height = 5.5 if overall_category is not None else 6
+        fig, ax_main = plt.subplots(1, 1, figsize=(14, height), sharex=True)
         plot_power_axes = [ax_main]
         voltage_axes = [ax_main.twinx()]
         title_axis = ax_main
@@ -372,13 +376,19 @@ def plot_site_conformance_day(
                 label=label,
             )
 
-    overall_label = (
-        "Conformant"
-        if overall_pass is True
-        else "Non-conformant"
-        if overall_pass is False
-        else "Unassessed"
-    )
+    if overall_category is not None:
+        overall_label = {
+            "conformant": "Conformant",
+            "conformant_erratic": "Conformant (erratic)",
+            "non_conformant": "Non-conformant",
+            "non_conformant_variability": "Non-conformant (variability)",
+        }.get(overall_category, "Unassessed")
+    elif overall_pass is True:
+        overall_label = "Conformant"
+    elif overall_pass is False:
+        overall_label = "Non-conformant"
+    else:
+        overall_label = "Unassessed"
     disconnect_supported_conformant_count = (
         los_disconnect_supported_conformant_count
         + ov1_disconnect_supported_conformant_count
