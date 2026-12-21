@@ -98,6 +98,13 @@ LOW_TILT_DEGREES = 5.0  # paper finding: azimuth not recoverable below 5 deg
 WEAK_FIT_R_SQUARED = 0.3
 CROSS_CHECK_TILT_DEGREES = 10.0
 CROSS_CHECK_AZIMUTH_DEGREES = 45.0
+#: The stability flag is not raised for now (decided 21 Dec 2026): the
+#: same-season comparison across years is kept as information (columns
+#: same_season_*), but it mostly measures fit noise (a few weeks of clear hours
+#: per season and year), not system changes. Options recorded in the project
+#: note pvlib_pilot_design_2026-12-21 (year against year; capacity fitted per
+#: month with the orientation fixed; split halves; drop).
+STABILITY_FLAG_ENABLED = False
 STABILITY_TILT_DEGREES = 10.0
 STABILITY_AZIMUTH_DEGREES = 45.0
 STABILITY_CAPACITY_SHARE = 0.15
@@ -585,8 +592,13 @@ def same_season_changes(seasonal: pandas.DataFrame) -> dict:
     return result
 
 
-def fit_flags(row: dict) -> list[str]:
-    """Flags (FLAG_DESCRIPTIONS) for one fitted site row."""
+def fit_flags(row: dict, include_stability: bool | None = None) -> list[str]:
+    """
+    Flags (FLAG_DESCRIPTIONS) for one fitted site row. include_stability
+    (default STABILITY_FLAG_ENABLED) adds "unstable_over_time".
+    """
+    if include_stability is None:
+        include_stability = STABILITY_FLAG_ENABLED
     flags = []
     if row.get("grid_points_disagree"):
         flags.append("grid_points_disagree")
@@ -614,13 +626,17 @@ def fit_flags(row: dict) -> list[str]:
             and azimuth_gap > CROSS_CHECK_AZIMUTH_DEGREES
         ):
             flags.append("cross_check_disagrees")
-    if row.get("seasons_compared_across_years", 0) >= 1 and (
-        row["same_season_tilt_change"] > STABILITY_TILT_DEGREES
-        or (
-            row["tilt"] >= LOW_TILT_DEGREES
-            and row["same_season_azimuth_change"] > STABILITY_AZIMUTH_DEGREES
+    if (
+        include_stability
+        and row.get("seasons_compared_across_years", 0) >= 1
+        and (
+            row["same_season_tilt_change"] > STABILITY_TILT_DEGREES
+            or (
+                row["tilt"] >= LOW_TILT_DEGREES
+                and row["same_season_azimuth_change"] > STABILITY_AZIMUTH_DEGREES
+            )
+            or row["same_season_capacity_share_change"] > STABILITY_CAPACITY_SHARE
         )
-        or row["same_season_capacity_share_change"] > STABILITY_CAPACITY_SHARE
     ):
         flags.append("unstable_over_time")
     return flags
@@ -810,6 +826,7 @@ def flag_counts(sites: pandas.DataFrame) -> pandas.DataFrame:
     counts = {
         flag: int(sites["flags"].str.contains(flag, regex=False).sum())
         for flag in FLAG_DESCRIPTIONS
+        if flag != "unstable_over_time" or STABILITY_FLAG_ENABLED
     }
     return pandas.DataFrame(
         {

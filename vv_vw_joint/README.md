@@ -44,6 +44,8 @@ vv_vw_joint/
     pvlib_estimate.py    available power from BoM irradiance + fitted orientation; filters (site gate,
                          clear-sky share, GHI); raw and floored versions registered; accuracy
     estimate_comparison.py  one month assessed once per estimate; cells, verdicts, curtailment side by side
+    stage1_variant.py    sensitivity: Hossein's GHI model without rules 3c and 3d (one read-only
+                         Athena SELECT on the Stage 1 tables; parity check against stage1_ghi)
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
     summaries.py         site results (conformance frequency, required response rate), site-day table
     pipeline.py          month runs in chunks of sites (with or without the estimate); several months
@@ -188,7 +190,8 @@ BoM satellite product (`lib/irradiance.py`, `bom_nci.solar`, 10-minute, with DNI
 DHI) instead of ERA5; power is the site's AC power, one orientation per site (as
 conformance is per site); our filters keep out invalid intervals, voltage at or
 at or above 253 V (250 V until 21 Dec 2026) and P <= 0. Checks of ours: PVAnalytics `infer_orientation_fit_pvwatts`,
-the fit per season and year (the same season compared across years), flags. The Perez-Driesse sky coefficients do not
+the fit per season and year (the same season compared across years; kept as
+information, the stability flag is not raised for now), flags. The Perez-Driesse sky coefficients do not
 depend on orientation, so they are computed once per site and the transposition is
 a few array operations (`plane_of_array`, tested equal to pvlib's). Orientation is
 fitted on all 24 months and reused; the BoM pull is one query per UTC month,
@@ -222,6 +225,13 @@ select on the outcome being assessed. Sensitivities: `pvlib_bom_stage1_rules`
 on a site list must have a run label, so it never overwrites a whole-month run)
 and puts the Volt-Watt cells, rates, verdicts (with site-by-site agreement) and
 the energy balance side by side.
+
+Stage 1 sensitivity (`lib/stage1_variant.py`, notebook 07 section 1b): Hossein's
+GHI model applied with rules 1, 2, 3a, 3b but not 3c and 3d, to match the pvlib
+headline. One read-only SELECT on `structured_data_v2_flex_included` and
+`pv_ghi_norm_model_v2_flex_included` (no table written, no Stage 1 code changed);
+the rows passing 3c and 3d must equal the cached `stage1_ghi` (parity check).
+Registered as `stage1_ghi_no_outcome_rules` (floored) and `..._raw`.
 
 Pilots: notebook 05 picks its sites with `SITE_SELECTION`: `"random"` (200 sites
 plus the example sites, tag `pilot200_seed42`) or `"volt_watt_exposed"` (sites

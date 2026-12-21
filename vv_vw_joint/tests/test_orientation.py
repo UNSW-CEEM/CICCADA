@@ -420,6 +420,10 @@ def test_same_season_changes_compare_years_not_seasons():
         "r_squared": 0.8,
         **changes,
     }
-    assert "unstable_over_time" not in orientation.fit_flags(row)
+    assert "unstable_over_time" not in orientation.fit_flags(
+        row, include_stability=True
+    )
     row["same_season_tilt_change"] = 12.0
-    assert "unstable_over_time" in orientation.fit_flags(row)
+    assert "unstable_over_time" in orientation.fit_flags(row, include_stability=True)
+    # not raised by default (decided 21 Dec 2026)
+    assert "unstable_over_time" not in orientation.fit_flags(row)
