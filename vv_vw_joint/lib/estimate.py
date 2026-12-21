@@ -157,9 +157,14 @@ def estimate_table_description() -> dict:
     (year_p, month_p); Iceberg keeps the partitions in its own metadata, so
     Glue lists no partition keys and its partition filter does not work.
     """
+    table, database = _table_and_database()
+    return glue_table_description(database, table)
+
+
+def glue_table_description(database: str, table: str) -> dict:
+    """FREE (one Glue API call): type, location, Iceberg metadata file, partition keys."""
     from shared.aws_config import session
 
-    table, database = _table_and_database()
     glue = session.client("glue")
     found = glue.get_table(DatabaseName=database, Name=table)["Table"]
     parameters = found.get("Parameters", {})
@@ -208,10 +213,11 @@ def _iceberg_snapshot_summary(metadata_location: str | None) -> dict:
     return {}
 
 
-def _column_share(bucket: str, keys: list[str]) -> float | None:
+def _column_share(bucket: str, keys: list[str], columns=QUERY_COLUMNS) -> float | None:
     """
-    Share of the compressed bytes taken by QUERY_COLUMNS, from the footers of a
-    few Parquet files (small S3 range reads; no Athena). None if unreadable.
+    Share of the compressed bytes taken by `columns` (default QUERY_COLUMNS),
+    from the footers of a few Parquet files (small S3 range reads; no Athena).
+    None if unreadable.
     """
     try:
         import pyarrow.fs
@@ -225,7 +231,7 @@ def _column_share(bucket: str, keys: list[str]) -> float | None:
             session_token=credentials.token,
             region=REGION,
         )
-        wanted = {column.lower() for column in QUERY_COLUMNS}
+        wanted = {column.lower() for column in columns}
         total, needed = 0, 0
         for key in keys:
             metadata = pyarrow.parquet.ParquetFile(
@@ -374,35 +380,16 @@ def pull_estimate(
             "pull_estimate runs an Athena query (costs money). Check the size with "
             "estimate_scan_preview(month), then call again with allow_athena=True."
         )
-    import awswrangler
-    from shared.aws_config import ATHENA_OUTPUT, session
-
     _, database = _table_and_database()
     sql = estimate_sql(month, site_ids)
-    # UNLOAD needs an empty folder: a new one under the Athena results prefix
-    # for every pull. Only the query's result files are written there, and
-    # they are deleted once read (keep_files=False). No table is written.
-    unload_folder = (
-        f"{ATHENA_OUTPUT.rstrip('/')}/vv_vw_joint_estimate/{month}_{uuid.uuid4().hex}/"
-    )
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partial.parquet")
     writer = None
     rows_written = 0
     try:
-        chunks = awswrangler.athena.read_sql_query(
-            sql,
-            database=database,
-            s3_output=unload_folder,
-            boto3_session=session,
-            ctas_approach=False,
-            unload_approach=True,
-            keep_files=False,
-            chunksize=chunk_rows,
-        )
-        if isinstance(chunks, pandas.DataFrame):
-            chunks = [chunks]
-        for raw in chunks:
+        for raw in unload_chunks(
+            sql, database, f"vv_vw_joint_estimate/{month}", chunk_rows
+        ):
             frame = _to_estimate_frame(raw)
             table = pyarrow.Table.from_pandas(frame, preserve_index=False)
             if writer is None:
@@ -417,6 +404,33 @@ def pull_estimate(
     _deduplicate(partial, target)
     partial.unlink(missing_ok=True)
     return target
+
+
+def unload_chunks(sql: str, database: str, folder_label: str, chunk_rows: int):
+    """
+    Run one read-only Athena SELECT (COSTS MONEY: callers check permission
+    first) and yield its result in DataFrame chunks. UNLOAD needs an empty
+    folder: a new one under the project's Athena results prefix for every
+    query. Only the query's result files are written there, and they are
+    deleted once read (keep_files=False). No table is written.
+    """
+    import awswrangler
+    from shared.aws_config import ATHENA_OUTPUT, session
+
+    unload_folder = f"{ATHENA_OUTPUT.rstrip('/')}/{folder_label}_{uuid.uuid4().hex}/"
+    chunks = awswrangler.athena.read_sql_query(
+        sql,
+        database=database,
+        s3_output=unload_folder,
+        boto3_session=session,
+        ctas_approach=False,
+        unload_approach=True,
+        keep_files=False,
+        chunksize=chunk_rows,
+    )
+    if isinstance(chunks, pandas.DataFrame):
+        chunks = [chunks]
+    yield from chunks
 
 
 def _deduplicate(source_path, target_path) -> None:

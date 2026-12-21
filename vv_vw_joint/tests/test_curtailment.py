@@ -193,6 +193,27 @@ def test_volt_watt_working_needs_the_ten_percent_rule():
     assert explorer._volt_watt_failing(days).tolist() == [True, False, True, False]
 
 
+def test_volt_watt_working_minimum_required_per_day():
+    """The per-day minimum is an option: 1 by default, higher drops short days."""
+    from vv_vw_joint.lib import explorer
+
+    days = pandas.DataFrame(
+        {
+            "n_volt_watt_conformant": [3, 20],
+            "n_volt_watt_nonconformant_confirmed": [0, 1],
+            "n_volt_watt_nonconformant_measured_only": [0, 0],
+            "n_volt_watt_failures": [0, 1],
+        }
+    )
+    assert explorer.VOLT_WATT_MIN_REQUIRED_PER_DAY == 1
+    assert explorer._volt_watt_working(days).tolist() == [True, True]
+    assert explorer._volt_watt_working(days, 6).tolist() == [False, True]
+    # failing is unchanged by the minimum
+    assert explorer._volt_watt_failing(days).tolist() == [False, False]
+    with pytest.raises(ValueError):
+        explorer._volt_watt_working(days, 0)
+
+
 def test_site_summary_month_and_day(assessed):
     from vv_vw_joint.lib import explorer
     from vv_vw_joint.lib.summaries import site_results

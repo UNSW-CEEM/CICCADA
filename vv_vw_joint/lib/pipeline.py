@@ -30,7 +30,12 @@ from vv_vw_joint.lib import _paths, curtailment, data, estimate, joint_state, su
 from vv_vw_joint.lib.settings import JointSettings
 
 
-def _sample_label(sample: tuple[int, int] | None) -> str:
+def _sample_label(sample: tuple[int, int] | None, run_label: str | None = None) -> str:
+    """'all_sites', 'sample_<divisor>_<remainder>', or a run label (e.g. a site list)."""
+    if run_label is not None:
+        if run_label == "all_sites" or run_label.startswith("sample_"):
+            raise ValueError("run_label must not look like a sample label")
+        return run_label
     return "all_sites" if sample is None else f"sample_{sample[0]}_{sample[1]}"
 
 
@@ -39,10 +44,18 @@ def table_paths(
     settings: JointSettings,
     sample: tuple[int, int] | None = None,
     estimate_source: str | None = None,
+    run_label: str | None = None,
 ) -> dict:
-    """Where run_month writes (and notebooks 03 and 04 read) its tables."""
+    """
+    Where run_month writes (and notebooks 03 and 04 read) its tables.
+    run_label names a run on a chosen site list (site_ids=...) in place of the
+    sample label, so it never overwrites a whole-month run.
+    """
     folder = _paths.output_directory("tables")
-    stem = f"02_{month}_{settings.data_source}_{settings.rating_basis}_{_sample_label(sample)}"
+    stem = (
+        f"02_{month}_{settings.data_source}_{settings.rating_basis}_"
+        f"{_sample_label(sample, run_label)}"
+    )
     if settings.volt_var_band_power != "measured":
         stem += f"_band_at_{settings.volt_var_band_power}_power"
     if settings.circle_reactive_power != "measured":
@@ -65,6 +78,7 @@ def run_month(
     source: str = "local",
     save: bool = True,
     estimate_source: str | None = None,
+    run_label: str | None = None,
     **loader_options,
 ) -> dict:
     """
@@ -76,9 +90,17 @@ def run_month(
     estimate_source: None (no estimate) or the name of a cached estimate
         (estimate.DEFAULT_SOURCE = "stage1_ghi"; pull it first in notebook 04).
         Read chunk by chunk for the chunk's sites only.
+    run_label: name for a run on a chosen site list (loader option
+        site_ids=...). Required with site_ids when saving, so such a run is
+        never saved under the whole-month name.
     Returns {"site_results", "site_days", "chunk_log"} (+ "site_curtailment"
     with an estimate) and, if save, writes them to table_paths(...).
     """
+    if save and loader_options.get("site_ids") is not None and run_label is None:
+        raise ValueError(
+            "A run on a site list (site_ids=...) needs run_label=..., so it is not "
+            "saved under the whole-month name."
+        )
     if estimate_source is not None and not estimate.is_cached(month, estimate_source):
         raise FileNotFoundError(
             f"No cached estimate '{estimate_source}' for {month}: pull it first "
@@ -150,7 +172,7 @@ def run_month(
             else pandas.DataFrame()
         )
     if save:
-        paths = table_paths(month, settings, sample, estimate_source)
+        paths = table_paths(month, settings, sample, estimate_source, run_label)
         paths["site_results"].parent.mkdir(parents=True, exist_ok=True)
         output["site_results"].to_parquet(paths["site_results"], index=False)
         output["site_days"].to_parquet(paths["site_days"], index=False)
@@ -165,6 +187,7 @@ def run_month(
                     "sample": sample,
                     "source": source,
                     "estimate_source": estimate_source,
+                    "run_label": run_label,
                     **settings.describe(),
                 },
                 indent=2,
@@ -180,12 +203,13 @@ def read_month(
     settings: JointSettings,
     sample: tuple[int, int] | None = None,
     estimate_source: str | None = None,
+    run_label: str | None = None,
 ) -> dict:
     """
     Read the tables run_month saved (raises FileNotFoundError if that run has
     not been made: notebook 02, or notebook 04 with an estimate).
     """
-    paths = table_paths(month, settings, sample, estimate_source)
+    paths = table_paths(month, settings, sample, estimate_source, run_label)
     needed = [paths["site_results"], paths["site_days"]]
     if estimate_source is not None:
         needed.append(paths["site_curtailment"])
@@ -210,6 +234,7 @@ def pooled_site_results(
     settings: JointSettings,
     sample: tuple[int, int] | None = None,
     estimate_source: str | None = None,
+    run_label: str | None = None,
 ) -> dict:
     """
     Read the saved site results of several months and combine them into one
@@ -219,7 +244,9 @@ def pooled_site_results(
     """
     monthly = pandas.concat(
         [
-            read_month(month, settings, sample, estimate_source)["site_results"]
+            read_month(month, settings, sample, estimate_source, run_label)[
+                "site_results"
+            ]
             for month in months
         ],
         ignore_index=True,

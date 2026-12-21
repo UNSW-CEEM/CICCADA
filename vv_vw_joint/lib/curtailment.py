@@ -241,7 +241,7 @@ def energy_balance(site_table: pandas.DataFrame) -> pandas.DataFrame:
     }
     available = totals["available_energy"]
     labels = {
-        "available_energy": "available: Stage 1 GHI estimate, capped at the rating",
+        "available_energy": "available: the estimate (estimate_source), capped at the rating",
         "measured_energy": "measured",
         "clipped_energy": "clipped (estimate above the rating; not curtailment)",
         "joint_loss": "joint loss (A - E): curtailment required by the two modes",

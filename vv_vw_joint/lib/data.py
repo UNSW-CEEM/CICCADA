@@ -231,6 +231,10 @@ def local_site_intervals(
         connection.execute(f"SET memory_limit = '{memory_limit}'")
         connection.execute(f"SET threads = {int(threads)}")
         connection.execute("SET preserve_insertion_order = false")
+        try:  # DuckDB refuses this inside Jupyter when ipywidgets is missing
+            connection.execute("SET enable_progress_bar = false")
+        except duckdb.Error:
+            pass
         temporary = store.parent / "duckdb_tmp"
         temporary.mkdir(parents=True, exist_ok=True)
         connection.execute(f"SET temp_directory = '{temporary.as_posix()}'")

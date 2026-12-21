@@ -676,3 +676,191 @@ def plot_site_day_joint(
         title or "Joint Volt-VAr / Volt-Watt day", x=0.07, ha="left", fontsize=10.5
     )
     return figure
+
+
+# ---------------------------------------------------------------------------
+# Orientation fit (pvlib pilot, notebook 05)
+# ---------------------------------------------------------------------------
+def plot_orientation_fit(
+    site_observations: pandas.DataFrame,
+    fitted: dict,
+    site: dict,
+    settings=None,
+    days: int = 3,
+    title: str | None = None,
+):
+    """
+    One site's orientation fit: (a) measured against modelled power on the fit
+    observations, with the 1:1 line; (b) the `days` days with the most fit
+    observations: measured power (all readings of the hours used, dots) and
+    the fitted clear-sky model over the whole day (line).
+    """
+    from vv_vw_joint.lib import orientation
+
+    settings = settings or orientation.PAPER
+    latitude, longitude = float(site["site_latitude"]), float(site["site_longitude"])
+    inputs = orientation.clear_sky_inputs(
+        site_observations["t_aest"], latitude, longitude, settings
+    )
+    scale = fitted["effective_capacity_kw"] / 1000.0
+    modelled = (
+        orientation.plane_of_array(
+            inputs, fitted["tilt"], fitted["azimuth"], settings.albedo
+        )
+        * scale
+    )
+    figure, (scatter_axis, day_axis) = pyplot.subplots(
+        1, 2, figsize=(12, 4.5), gridspec_kw={"width_ratios": [1, 2]}
+    )
+    measured = site_observations["active_power"].to_numpy()
+    scatter_axis.scatter(
+        modelled, measured, s=4, alpha=0.3, color=palette.QUANTITY["P"], linewidths=0
+    )
+    top = float(numpy.nanmax([measured.max(), modelled.max()])) * 1.05
+    scatter_axis.plot(
+        [0, top], [0, top], color=palette.REFERENCE["required"], ls="--", lw=1
+    )
+    scatter_axis.set_xlim(0, top)
+    scatter_axis.set_ylim(0, top)
+    scatter_axis.set_xlabel("Modelled power, clear-sky fit (kW)")
+    scatter_axis.set_ylabel("Measured active power (kW)")
+    scatter_axis.set_title(f"(a) Fit observations, R² = {fitted['r_squared']:.2f}")
+
+    busiest = site_observations["day"].value_counts().head(days).index.sort_values()
+    for number, day in enumerate(busiest):
+        stamps = pandas.date_range(day, periods=288, freq="5min")
+        day_inputs = orientation.clear_sky_inputs(stamps, latitude, longitude, settings)
+        curve = (
+            orientation.plane_of_array(
+                day_inputs, fitted["tilt"], fitted["azimuth"], settings.albedo
+            )
+            * scale
+        )
+        offset = pandas.Timedelta(days=number)
+        hours = (stamps - stamps[0] + offset) / pandas.Timedelta(hours=1)
+        day_axis.plot(
+            hours,
+            curve,
+            color=palette.REFERENCE["fit"],
+            lw=1.2,
+            label="Fitted clear-sky model" if number == 0 else None,
+        )
+        on_day = site_observations.loc[site_observations["day"] == day]
+        observed = (
+            pandas.to_datetime(on_day["t_aest"]) - stamps[0] + offset
+        ) / pandas.Timedelta(hours=1)
+        day_axis.scatter(
+            observed,
+            on_day["active_power"],
+            s=6,
+            color=palette.QUANTITY["P"],
+            label="Measured active power (fit hours)" if number == 0 else None,
+        )
+    day_axis.set_xlabel(
+        f"Hours from the start of the first day shown ({days} days, AEST)"
+    )
+    day_axis.set_ylabel("Active power (kW)")
+    day_axis.set_title(
+        f"(b) Tilt {fitted['tilt']:.0f}°, azimuth {fitted['azimuth']:.0f}° "
+        f"(clockwise from north), C_eff {fitted['effective_capacity_kw']:.2f} kW"
+    )
+    day_axis.legend()
+    _move_legend_below(day_axis, ncol=2, gap=-0.18)
+    if title:
+        figure.suptitle(title)
+    figure.tight_layout()
+    return figure
+
+
+# ---------------------------------------------------------------------------
+# Available-power estimates for one site-day (pvlib pilot, notebooks 06-07)
+# ---------------------------------------------------------------------------
+#: Line styles of the estimates (Stage 1 orange, pvlib reddish purple).
+ESTIMATE_STYLES = {
+    "stage1_ghi": {
+        "color": palette.QUANTITY["potential"],
+        "ls": "-",
+        "label": "Stage 1 GHI model (never below measured P)",
+    },
+    "pvlib_bom_raw": {
+        "color": palette.REFERENCE["fit"],
+        "ls": "-",
+        "label": "pvlib + BoM, raw",
+    },
+    "pvlib_bom": {
+        "color": palette.REFERENCE["fit"],
+        "ls": "--",
+        "label": "pvlib + BoM, floored at measured P",
+    },
+}
+
+
+#: Voltage in grey here: the palette's vermilion is too close to Stage 1's orange.
+_VOLTAGE_GREY = "#7F7F7F"
+
+
+def plot_estimates_day(
+    day_intervals: pandas.DataFrame,
+    estimates: dict,
+    title: str | None = None,
+    show_voltage: bool = True,
+):
+    """
+    One site-day: measured active power, the rating, and each available-power
+    estimate in `estimates` (name -> site_id, t_aest, available_power_estimate;
+    styles from ESTIMATE_STYLES), with the site voltage on a second axis.
+    """
+    figure, axis = pyplot.subplots(figsize=(11, 4.5))
+    times = pandas.to_datetime(day_intervals["t_aest"])
+    axis.plot(
+        times,
+        day_intervals["active_power"],
+        color=palette.QUANTITY["P"],
+        lw=1.6,
+        label="Measured active power",
+    )
+    axis.axhline(
+        float(day_intervals["rating"].iloc[0]),
+        color=palette.QUANTITY["S"],
+        ls=":",
+        lw=1,
+        label="Rating",
+    )
+    for name, frame in estimates.items():
+        style = ESTIMATE_STYLES.get(
+            name, {"color": palette.OTHER, "ls": "-", "label": name}
+        )
+        # on the day's 5-minute stamps, so gaps (no estimate) break the line
+        on_day = (
+            frame.drop_duplicates("t_aest")
+            .set_index("t_aest")["available_power_estimate"]
+            .reindex(pandas.DatetimeIndex(times))
+        )
+        axis.plot(
+            on_day.index,
+            on_day.to_numpy(),
+            color=style["color"],
+            ls=style["ls"],
+            lw=1.3,
+            label=f"Available power estimate: {style['label']}",
+        )
+    axis.set_ylabel("Active power (kW)")
+    axis.set_xlabel("Time (AEST)")
+    axis.set_ylim(bottom=0)
+    handles, labels = axis.get_legend_handles_labels()
+    if show_voltage:
+        voltage_axis = axis.twinx()
+        voltage_axis.plot(
+            times, day_intervals["voltage"], color=_VOLTAGE_GREY, lw=0.8, alpha=0.8
+        )
+        voltage_axis.axhline(253.0, color=palette.REFERENCE["threshold"], ls=":", lw=1)
+        voltage_axis.set_ylabel("Voltage (V); dotted: 253 V")
+        handles.append(
+            pyplot.Line2D([], [], color=_VOLTAGE_GREY, lw=0.8, label="Voltage")
+        )
+        labels.append("Voltage")
+    axis.legend(handles, labels, bbox_to_anchor=(0.0, -0.15), ncol=2, **_LEGEND_BOX)
+    if title:
+        axis.set_title(title)
+    figure.tight_layout()
+    return figure

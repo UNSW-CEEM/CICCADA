@@ -19,8 +19,9 @@ The rules are not copied: curves, bands, zones and tolerances are imported from
 |---|---|---|
 | 1 | Joint requirement, attribution, tests, notebook 01 (no data) | built |
 | 2 | Per-interval states and flags, one month from the local store; notebooks 02 and 03 | built |
-| 3 | Curtailment for one month (one bounded estimate pull, asked first); notebook 04 | built; the pull has not run yet |
-| 4 | Sites conformant to one mode only (both directions); notebook 05 | planned |
+| 3 | Curtailment for one month (one bounded estimate pull, asked first); notebook 04 | built; run on January 2025 |
+| 3b | pvlib estimate pilot: orientation from power + BoM (notebook 05), estimate (06), comparison with Stage 1 (07) | 05 run on 201 pilot sites; 06 and 07 built (tested on the pilot) |
+| 4 | Sites conformant to one mode only (both directions); notebook 08 | planned |
 | 0 | Reconciling the Volt-VAr curtailment figures (read-only); notebook 00 | planned |
 | 5 | Every Solar Analytics month from Athena (asked first): a separate Athena fleet notebook, same library | planned |
 
@@ -36,18 +37,28 @@ vv_vw_joint/
     reference_cases.py   xlsx examples, Table G.2, worked examples, voltage sweeps
     data.py              site-interval table: local store (built) and Athena (SQL only, not run)
     estimate.py          available-power estimate: SQL, free size check, guarded pull, cache
+    irradiance.py        BoM satellite irradiance (bom_nci.solar): grid points, SQL, free size check,
+                         guarded pull, cache, closure check
+    orientation.py       tilt, azimuth, effective capacity per site (Huang et al. 2027 clear-sky + Huber),
+                         BoM-based hour selection, PVAnalytics cross-check, same-season stability, flags
+    pvlib_estimate.py    available power from BoM irradiance + fitted orientation; filters (site gate,
+                         clear-sky share, GHI); raw and floored versions registered; accuracy
+    estimate_comparison.py  one month assessed once per estimate; cells, verdicts, curtailment side by side
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
     summaries.py         site results (conformance frequency, required response rate), site-day table
     pipeline.py          month runs in chunks of sites (with or without the estimate); several months
                          combined into one verdict per site (pooled_site_results); parity check
     curtailment.py       curtailment energy per site and site-day; fleet tables by method, balance, group
     explorer.py          site-days by case, the day table (xlsx), the day's curtailment, site metadata
-    plots.py             limits against voltage, 3-D operating surface, site-day joint panel
+    plots.py             limits against voltage, 3-D operating surface, site-day joint panel, orientation fit
   notebooks/             orchestrators only (outputs stripped)
     01_joint_requirement_walkthrough.ipynb   rules, no data
     02_local_month_conformance.ipynb         one month, local store (fleet results, parity check)
     03_site_day_explorer.ipynb               group -> site -> day: every timestamp
     04_month_curtailment.ipynb               estimate pull (asked first), curtailment by method, balance, groups
+    05_irradiance_and_orientation.ipynb      BoM pull (asked first), fit observations, orientation per site
+    06_pvlib_estimate.ipynb                  pvlib estimate for one month, filtered, registered; first accuracy check
+    07_estimate_comparison.ipynb             Stage 1 against pvlib (and sensitivities) through the assessment
   tests/                 pytest, no data
   site_checks/           git-ignored: scripts that print site-level results
 ```
@@ -160,6 +171,64 @@ Pluggable: `register_estimate_file(month, path, source)` adds any other estimate
 `estimate_source=...`. Runs with an estimate are saved under their own names
 (`..._estimate_<source>`), with a `site_curtailment` table and curtailment
 columns in the site-day table (`lib/curtailment.py`).
+
+### pvlib estimate pilot, step 1: orientation (notebook 05)
+
+Design: project note `pvlib_pilot_design_2026-12-21`. `lib/orientation.py` follows
+Huang et al., Solar Energy 321 (2027) 115313, "clear-sky + Huber loss" (Sections
+2.2 to 2.4): pvlib Ineichen clear-sky irradiance at the site, Perez-Driesse
+transposition, P = POA / 1000 x C_eff, mean Huber loss of the relative residual
+(delta 0.1), differential evolution (tilt 0-30 deg, azimuth 0-360 deg, C_eff
+60-100% of DC; population 15, 50 generations, tolerance 0.01, seed 42); hours with
+GHI >= 250 W/m2, zenith <= 75 deg, direct fraction >= 0.6; days with >= 4 hours,
+>= 2 each side of solar noon; >= 100 observations.
+
+Changes because the data differ: the direct fraction and hourly GHI come from the
+BoM satellite product (`lib/irradiance.py`, `bom_nci.solar`, 10-minute, with DNI and
+DHI) instead of ERA5; power is the site's AC power, one orientation per site (as
+conformance is per site); our filters keep out invalid intervals, voltage at or
+at or above 253 V (250 V until 21 Dec 2026) and P <= 0. Checks of ours: PVAnalytics `infer_orientation_fit_pvwatts`,
+the fit per season and year (the same season compared across years), flags. The Perez-Driesse sky coefficients do not
+depend on orientation, so they are computed once per site and the transposition is
+a few array operations (`plane_of_array`, tested equal to pvlib's). Orientation is
+fitted on all 24 months and reused; the BoM pull is one query per UTC month,
+asked first, as the estimate pull.
+
+### pvlib estimate pilot, step 2: the estimate (notebook 06)
+
+`lib/pvlib_estimate.py`: available power = G_POA / 1000 x C_eff, with G_POA from
+the BoM GHI, DNI and DHI at the site's grid point (Perez-Driesse, sun position at
+the site) and the fitted orientation; 10-minute BoM repeated into the next
+5-minute slot (as Stage 1; "interpolate" is the sensitivity). Two sources are
+registered: `pvlib_bom_raw` (judges accuracy) and `pvlib_bom` (floored at measured
+P, as Stage 1; used in the assessment). Not capped at the rating here: the
+curtailment code caps every source. Accuracy is judged on unconstrained intervals
+(valid, V < 253 V, 0 < P < 80% of the rating).
+
+Filters (21 Dec 2026; rationale in the project note
+`pvlib_estimate_filters_rationale_2026-12-21`): the headline keeps the counterparts
+of Stage 1's rules on the site, the sun and the sky (1: site MAPE < 50% on
+unconstrained intervals with P >= 20% of the rating, at least 100 of them; 3a:
+pvlib clear-sky estimate > 20% of the rating; 3b: BoM GHI > 50 W/m2) and leaves
+out the two on measured power (3c P > 5%, 3d P <= clear-sky reference), which
+select on the outcome being assessed. Sensitivities: `pvlib_bom_stage1_rules`
+(adds 3c, 3d), `pvlib_bom_clear_intervals` (BoM direct fraction >= 0.6),
+`pvlib_bom_no_filters`.
+
+### Comparing the estimates (notebook 07)
+
+`lib/estimate_comparison.py` runs the month on the pilot sites once per estimate
+(`pipeline.run_month(..., estimate_source=..., run_label=..., site_ids=...)`; a run
+on a site list must have a run label, so it never overwrites a whole-month run)
+and puts the Volt-Watt cells, rates, verdicts (with site-by-site agreement) and
+the energy balance side by side.
+
+Pilots: notebook 05 picks its sites with `SITE_SELECTION`: `"random"` (200 sites
+plus the example sites, tag `pilot200_seed42`) or `"volt_watt_exposed"` (sites
+with at least 10 Volt-Watt-exposed intervals in the month's whole run, tag
+`volt_watt_exposed10`). Notebooks 06 and 07 follow with `FIT_TAG`. Registered
+pvlib estimates add up across pilots (a rebuilt site's rows are replaced, other
+sites are kept).
 
 ## Settings and tolerances
 

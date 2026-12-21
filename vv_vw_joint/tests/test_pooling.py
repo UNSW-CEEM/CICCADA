@@ -83,3 +83,20 @@ def test_old_tables_without_counts_are_refused(two_months):
     )
     with pytest.raises(ValueError, match="re-run"):
         pool_site_results(old)
+
+
+def test_runs_on_a_site_list_never_use_the_whole_month_name():
+    from vv_vw_joint.lib import pipeline
+    from vv_vw_joint.lib.settings import SOLAR_ANALYTICS
+
+    whole = pipeline.table_paths("2025-01", SOLAR_ANALYTICS, None, "pvlib_bom")
+    pilot = pipeline.table_paths(
+        "2025-01", SOLAR_ANALYTICS, None, "pvlib_bom", run_label="pilot"
+    )
+    assert "all_sites" in whole["site_results"].name
+    assert "_pilot_" in pilot["site_results"].name
+    assert "all_sites" not in pilot["site_results"].name
+    with pytest.raises(ValueError):
+        pipeline.table_paths("2025-01", SOLAR_ANALYTICS, run_label="all_sites")
+    with pytest.raises(ValueError, match="run_label"):
+        pipeline.run_month("2025-01", SOLAR_ANALYTICS, site_ids=[1])

@@ -66,8 +66,9 @@ def candidate_site_days(
 #:   Volt-Watt working / failing: the day's Volt-Watt failure share, failures
 #:     (P above the ceiling) / (intervals with the estimate above the ceiling
 #:     + measured-only failures), is at most / above 10% (the same 10% rule
-#:     as Volt-VAr), with at least one interval where a response was
-#:     required. Tables from runs before the per-day Volt-Watt counts:
+#:     as Volt-VAr), with at least VOLT_WATT_MIN_REQUIRED_PER_DAY intervals
+#:     where a response was required (an option; default 1). Tables from
+#:     runs before the per-day Volt-Watt counts:
 #:     working = Volt-Watt set a curtailment and P never went above the
 #:     ceiling; failing = any P above the ceiling.
 #: CASES_NEEDING_ESTIMATE lists the cases that need the available-power
@@ -89,13 +90,24 @@ CASES = {
 #: responses failed (the 10% rule of the site verdicts).
 DAY_FAILURE_THRESHOLD = 0.10
 
+#: Default minimum number of intervals in a day where a Volt-Watt response
+#: was required (estimate above the ceiling) for the day to count as
+#: "Volt-Watt working". Kept at 1 for now; raise it (e.g. 6) to ignore days
+#: with only a brief exposure.
+VOLT_WATT_MIN_REQUIRED_PER_DAY = 1
 
-def _volt_watt_day_failure_share(site_days: pandas.DataFrame) -> pandas.Series:
-    """Volt-Watt failures / (response required + measured-only failures), per day."""
-    required = (
+
+def _volt_watt_day_required(site_days: pandas.DataFrame) -> pandas.Series:
+    """Intervals per day where a Volt-Watt response was required."""
+    return (
         site_days["n_volt_watt_conformant"]
         + site_days["n_volt_watt_nonconformant_confirmed"]
     )
+
+
+def _volt_watt_day_failure_share(site_days: pandas.DataFrame) -> pandas.Series:
+    """Volt-Watt failures / (response required + measured-only failures), per day."""
+    required = _volt_watt_day_required(site_days)
     denominator = required + site_days["n_volt_watt_nonconformant_measured_only"]
     share = site_days["n_volt_watt_failures"] / denominator.where(denominator > 0)
     return share.where(required > 0)
@@ -110,11 +122,20 @@ CASES_NEEDING_ESTIMATE = (
 )
 
 
-def _volt_watt_working(site_days: pandas.DataFrame) -> pandas.Series:
-    """Volt-Watt responded as required on the day (see CASES)."""
+def _volt_watt_working(
+    site_days: pandas.DataFrame,
+    min_volt_watt_required: int = VOLT_WATT_MIN_REQUIRED_PER_DAY,
+) -> pandas.Series:
+    """
+    Volt-Watt responded as required on the day (see CASES), with at least
+    min_volt_watt_required intervals where a response was required.
+    """
+    if min_volt_watt_required < 1:
+        raise ValueError("min_volt_watt_required must be at least 1")
     if "n_volt_watt_conformant" in site_days.columns:
         share = _volt_watt_day_failure_share(site_days)
-        return (share <= DAY_FAILURE_THRESHOLD).fillna(False)
+        enough = _volt_watt_day_required(site_days) >= min_volt_watt_required
+        return (share <= DAY_FAILURE_THRESHOLD).fillna(False) & enough
     loss = site_days.get("binding_limit_volt_watt_loss_kwh")
     if loss is None:
         return pandas.Series(False, index=site_days.index)
@@ -133,11 +154,16 @@ def _volt_watt_failing(site_days: pandas.DataFrame) -> pandas.Series:
 
 
 def find_case_days(
-    site_days: pandas.DataFrame, case: str, cohort: str | None = None
+    site_days: pandas.DataFrame,
+    case: str,
+    cohort: str | None = None,
+    min_volt_watt_required: int = VOLT_WATT_MIN_REQUIRED_PER_DAY,
 ) -> pandas.DataFrame:
     """
     Site-days of one kind (CASES), most telling first, with the columns that
-    show why each day matched. Cases needing the estimate return nothing (with
+    show why each day matched. min_volt_watt_required: the fewest intervals
+    with a Volt-Watt response required for a day to count as "Volt-Watt
+    working" (default 1). Cases needing the estimate return nothing (with
     a ValueError) if the site-day table has no curtailment columns.
     """
     if case not in CASES:
@@ -149,9 +175,11 @@ def find_case_days(
             "tables of a run with it (notebook 04)."
         )
     days = site_days if cohort is None else site_days.loc[site_days["cohort"] == cohort]
+    if "n_volt_watt_conformant" in days.columns:
+        days = days.assign(n_volt_watt_required_response=_volt_watt_day_required(days))
     volt_var_working = days["volt_var_day_outcome"] == "conformant"
     volt_var_failing = days["volt_var_day_outcome"] == "non-conformant"
-    volt_watt_working = _volt_watt_working(days)
+    volt_watt_working = _volt_watt_working(days, min_volt_watt_required)
     volt_watt_failing = _volt_watt_failing(days)
     if case == "both_working_with_curtailment":
         chosen, order = (
@@ -205,6 +233,7 @@ def find_case_days(
             "n_volt_watt_exposed",
             "n_volt_watt_failures",
             "n_volt_watt_conformant",
+            "n_volt_watt_required_response",
             "n_with_estimate",
             "available_energy_kwh",
             "joint_loss_kwh",
@@ -225,13 +254,15 @@ def find_case_days(
 
 
 def case_counts(
-    site_days: pandas.DataFrame, cohort: str | None = None
+    site_days: pandas.DataFrame,
+    cohort: str | None = None,
+    min_volt_watt_required: int = VOLT_WATT_MIN_REQUIRED_PER_DAY,
 ) -> pandas.DataFrame:
     """How many site-days match each case (cases needing the estimate need its columns)."""
     rows = []
     for case, description in CASES.items():
         try:
-            count = len(find_case_days(site_days, case, cohort))
+            count = len(find_case_days(site_days, case, cohort, min_volt_watt_required))
         except ValueError:
             count = None
         rows.append(
@@ -524,11 +555,32 @@ def _percent(values, rating):
     return 100.0 * values / rating
 
 
-def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
+#: Readable names of the estimate sources, for tables and plot legends.
+ESTIMATE_LABELS = {
+    "stage1_ghi": "Stage 1 GHI model",
+    "pvlib_bom": "pvlib + BoM",
+    "pvlib_bom_raw": "pvlib + BoM, raw",
+    "pvlib_bom_stage1_rules": "pvlib + BoM, Stage 1 rules",
+    "pvlib_bom_clear_intervals": "pvlib + BoM, clear intervals",
+    "pvlib_bom_no_filters": "pvlib + BoM, no filters",
+}
+
+
+def estimate_label(source: str | None) -> str:
+    """Readable name of an estimate source (the source name itself if unknown)."""
+    if source is None:
+        return "no estimate"
+    return ESTIMATE_LABELS.get(source, source)
+
+
+def day_table(
+    assessed_day: pandas.DataFrame, estimate_source: str | None = "stage1_ghi"
+) -> pandas.DataFrame:
     """
     One row per timestamp of one site-day (joint_state.assess_intervals output),
     with readable names. Powers in % of the rating; reactive power in
-    generator convention (+ supplying, - absorbing).
+    generator convention (+ supplying, - absorbing). estimate_source names the
+    estimate column.
     """
     rating = assessed_day["rating"]
     table = pandas.DataFrame(
@@ -598,7 +650,7 @@ def day_table(assessed_day: pandas.DataFrame) -> pandas.DataFrame:
             "power circle limit (%)": _percent(
                 assessed_day["circle_limit"], rating
             ).round(1),
-            "available power estimate, Stage 1 GHI (%)": _percent(
+            f"available power estimate, {estimate_label(estimate_source)} (%)": _percent(
                 assessed_day["available_power_estimate"], rating
             ).round(1),
             "clipped power (%)": _percent(assessed_day["clipped_power"], rating).round(
