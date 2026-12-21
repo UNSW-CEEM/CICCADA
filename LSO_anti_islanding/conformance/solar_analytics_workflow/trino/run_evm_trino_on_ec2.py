@@ -1237,11 +1237,19 @@ try:
                 los_median_all_disconnect_voltages DOUBLE,
                 los_lowest_reconnect_voltage DOUBLE,
                 los_median_all_reconnect_voltages DOUBLE,
+                los_cluster_type VARCHAR,
+                los_primary_cluster_count BIGINT,
+                los_outlier_voltages VARCHAR,
+                los_secondary_clusters VARCHAR,
                 ov1_threshold DOUBLE,
                 ov1_lowest_disconnect_voltage DOUBLE,
                 ov1_median_all_disconnect_voltages DOUBLE,
                 ov1_lowest_reconnect_voltage DOUBLE,
-                ov1_median_all_reconnect_voltages DOUBLE
+                ov1_median_all_reconnect_voltages DOUBLE,
+                ov1_cluster_type VARCHAR,
+                ov1_primary_cluster_count BIGINT,
+                ov1_outlier_voltages VARCHAR,
+                ov1_secondary_clusters VARCHAR
             )
             WITH (format = 'PARQUET')
         """)
