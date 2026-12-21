@@ -21,7 +21,8 @@ The rules are not copied: curves, bands, zones and tolerances are imported from
 | 2 | Per-interval states and flags, one month from the local store; notebooks 02 and 03 | built |
 | 3 | Curtailment for one month (one bounded estimate pull, asked first); notebook 04 | built; run on January 2025 |
 | 3b | pvlib estimate pilot: orientation from power + BoM (notebook 05), estimate (06), comparison with Stage 1 (07) | 05 run on 201 pilot sites; 06 and 07 built (tested on the pilot) |
-| 4 | Sites conformant to one mode only (both directions); notebook 08 | planned |
+| 3c | Whole fleet, 2024-2025: pvlib estimate for every site and month (notebook 08), assessment with pvlib_bom and stage1_ghi and pooled verdicts (notebook 09); resumable | built, tested on a few sites |
+| 4 | Sites conformant to one mode only (both directions); notebook 10 | planned |
 | 0 | Reconciling the Volt-VAr curtailment figures (read-only); notebook 00 | planned |
 | 5 | Every Solar Analytics month from Athena (asked first): a separate Athena fleet notebook, same library | planned |
 
@@ -44,6 +45,8 @@ vv_vw_joint/
     pvlib_estimate.py    available power from BoM irradiance + fitted orientation; filters (site gate,
                          clear-sky share, GHI); raw and floored versions registered; accuracy
     estimate_comparison.py  one month assessed once per estimate; cells, verdicts, curtailment side by side
+    fleet.py             scale-up: resumable fleet fits, estimates (gate pooled over months),
+                         Stage 1 pulls and the two-year assessment (notebooks 08, 09)
     stage1_variant.py    sensitivity: Hossein's GHI model without rules 3c and 3d (one read-only
                          Athena SELECT on the Stage 1 tables; parity check against stage1_ghi)
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
@@ -61,6 +64,8 @@ vv_vw_joint/
     05_irradiance_and_orientation.ipynb      BoM pull (asked first), fit observations, orientation per site
     06_pvlib_estimate.ipynb                  pvlib estimate for one month, filtered, registered; first accuracy check
     07_estimate_comparison.ipynb             Stage 1 against pvlib (and sensitivities) through the assessment
+    08_fleet_estimates.ipynb                 pvlib estimate for every site and month, 2024-2025 (resumable)
+    09_fleet_two_years.ipynb                 every month assessed with pvlib_bom and stage1_ghi; pooled verdicts
   tests/                 pytest, no data
   site_checks/           git-ignored: scripts that print site-level results
 ```
@@ -324,3 +329,15 @@ results are written in this folder.
   (AS/NZS 4777.1 allows up to 2% at rated current); a sensitivity setting exists.
 - **Response times** (Table 3.5: commence within 1 s, complete within 10 s) are
   not yet accounted for; a planned future addition.
+
+## Whole fleet, 2024-2025 (notebooks 08 and 09)
+
+Fleet: the local store's sites (the AMI-selected sites: 1 or 3 load circuits,
+duplicate and inactive circuits dropped, sites with storage or sign problems
+excluded), export-limited sites excluded, 1 or 3 PV circuits: 9,453 sites over
+the two years on 2,370 BoM grid points. `lib/fleet.py` runs every step in saved
+pieces under `cache/fleet_<tag>/` (default tag `2024_2025`) and skips pieces
+already saved, so a run that stops resumes where it left off: observations per
+chunk x month, fits per chunk (parallel processes), estimates per month x chunk,
+the assessment per month x estimate. Files are written under a temporary name
+and renamed when complete. The site quality gate is pooled over all months.
