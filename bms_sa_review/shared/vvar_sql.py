@@ -95,13 +95,13 @@ def vvar_sql_categories(q="Q", s="S", tol=0.04) -> str:
     legacy = f"""
             CASE WHEN NOT legacy_assessable THEN 'not_assessable'
                  WHEN {q} >= ({l_lo}) AND {q} <= ({l_hi}) THEN 'inside_band'
-                 WHEN {impact} <  {qi['thr1']} THEN 'adverse'
-                 WHEN {impact} <= {qi['thr2']} THEN 'inactive'
-                 WHEN {impact} <  {qi['thr3']} THEN 'significant_shortfall'
-                 WHEN {impact} <= {qi['thr4']} THEN 'near_conformant'
+                 WHEN {impact} <  {qi["thr1"]} THEN 'adverse'
+                 WHEN {impact} <= {qi["thr2"]} THEN 'inactive'
+                 WHEN {impact} <  {qi["thr3"]} THEN 'significant_shortfall'
+                 WHEN {impact} <= {qi["thr4"]} THEN 'near_conformant'
                  ELSE 'major_surplus' END"""
     return f"""
-            {vvar_category_sql(q, 'q_req', 'q_lo', 'q_hi')} AS category,
+            {vvar_category_sql(q, "q_req", "q_lo", "q_hi")} AS category,
             {legacy} AS legacy_category"""
 
 
@@ -130,10 +130,10 @@ def milestone3_sql_category(v="V", p="P", q="Q", s="S", tol=0.04) -> str:
                    ELSE (CASE WHEN {sym} THEN 1 ELSE sign({lo}) * sign({q}) END) * {r2} END)"""
     return f"""
             CASE WHEN {q} >= {lo} AND {q} <= {hi} THEN 'inside_band'
-                 WHEN {impact} <  {qi['thr1']} THEN 'adverse'
-                 WHEN {impact} <= {qi['thr2']} THEN 'inactive'
-                 WHEN {impact} <  {qi['thr3']} THEN 'significant_shortfall'
-                 WHEN {impact} <= {qi['thr4']} THEN 'near_conformant'
+                 WHEN {impact} <  {qi["thr1"]} THEN 'adverse'
+                 WHEN {impact} <= {qi["thr2"]} THEN 'inactive'
+                 WHEN {impact} <  {qi["thr3"]} THEN 'significant_shortfall'
+                 WHEN {impact} <= {qi["thr4"]} THEN 'near_conformant'
                  ELSE 'surplus' END AS milestone3_category"""
 
 

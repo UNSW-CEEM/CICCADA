@@ -188,7 +188,7 @@ def field_inventory(meta: pd.DataFrame, top=(10, 20, 50)) -> pd.DataFrame:
         [
             "sites",
             "distinct identified models",
-            "identified models with more than one " "ac_capacity_kw value",
+            "identified models with more than one ac_capacity_kw value",
             "median s_99 / ac_capacity_kw",
         ],
         "% of sites",
