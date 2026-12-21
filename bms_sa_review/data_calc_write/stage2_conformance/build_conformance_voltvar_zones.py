@@ -198,7 +198,7 @@ def _select_sql(
             Q_kvar AS Q,
             V,
             {rating_col} AS S,
-            {temporal_cols('t_stamp')}
+            {temporal_cols("t_stamp")}
         FROM data
     ),
 
@@ -214,8 +214,8 @@ def _select_sql(
             day_aest AS d
         FROM site s CROSS JOIN tols
     ),
-    a AS (SELECT *, {vvar_sql_columns('V', 'P', 'Q', 'S', 'tol', float(p_tol_vvar), v_tol=float(v_tol), zone_rule=zone_rule)} FROM flagged),
-    b AS (SELECT *, {vvar_sql_categories('Q', 'S', 'tol')} FROM a)
+    a AS (SELECT *, {vvar_sql_columns("V", "P", "Q", "S", "tol", float(p_tol_vvar), v_tol=float(v_tol), zone_rule=zone_rule)} FROM flagged),
+    b AS (SELECT *, {vvar_sql_categories("Q", "S", "tol")} FROM a)
 
     -- Column order must match create_table_sql() (positional INSERT).
     SELECT

@@ -435,7 +435,7 @@ def plot_category_bars(
         metric = table.attrs.get("metric", CONFORMANCE["METRIC_DEFAULT"])
         sub += (
             f"  ·  site tag: {METRIC_LABELS[metric].lower()}, conformant if ≤ "
-            f"{SITE_THRESH*100:.0f}% of its judged intervals are non-conforming"
+            f"{SITE_THRESH * 100:.0f}% of its judged intervals are non-conforming"
         )
     elif mode == "voltvar" and table.attrs.get("zones"):
         sub += "  ·  zones: " + ", ".join(ZONE_LABELS[z] for z in table.attrs["zones"])

@@ -157,7 +157,7 @@ def site_frame(con, config, site_alias: str, start, end) -> tuple[pd.DataFrame, 
         f"""
         SELECT i.ts_aest AS t_aest, {v} AS V, i.P_kW AS P_kw, {q} AS Q_kvar,
                {rating} AS rating, s.state, s.is_three_phase
-        FROM se_interval i {contract.cohort_join_sql('i')}
+        FROM se_interval i {contract.cohort_join_sql("i")}
         WHERE i.site_alias = ? AND i.ts_aest >= ? AND i.ts_aest < ?
         ORDER BY i.ts_aest
         """,
@@ -191,7 +191,7 @@ def best_day(con, config, site_alias: str, month: str) -> str:
                count(*) FILTER (WHERE abs(i.P_kW) >= 0.2 * {rating}
                                 AND ({v} > 240 OR {v} < 220)) AS n_a,
                count(*) AS n
-        FROM se_interval i {contract.cohort_join_sql('i')}
+        FROM se_interval i {contract.cohort_join_sql("i")}
         WHERE i.site_alias = ? AND i.dt_month = ?
         GROUP BY 1 ORDER BY n_a DESC, n DESC LIMIT 1
         """,
@@ -222,7 +222,7 @@ def oem_hourly_coverage(con, config=None) -> pd.DataFrame:
         f"""
         WITH r AS (
             SELECT i.site_alias, i.ts_aest, i.P_kW, i.Q_kvar, {v} AS V
-            FROM se_interval i {contract.cohort_join_sql('i')}
+            FROM se_interval i {contract.cohort_join_sql("i")}
             WHERE {contract.cohort_where_sql(config)}
         ),
         sd AS (SELECT count(*) AS n FROM (SELECT DISTINCT site_alias, CAST(ts_aest AS DATE) FROM r))
