@@ -38,10 +38,13 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_NAME,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
+    SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_RECONNECTION_SUMMARY_NAME,
     SITE_RECONNECTION_SUMMARY_SCHEMA,
+    add_disconnect_voltage_lists,
     add_overall_conformance_category,
     build_local_conformance_final_table,
+    build_site_conformance_tod_distribution,
     build_site_reconnection_summary,
     build_sola_conformance_exclusions,
     build_sola_site_conformance,
@@ -550,10 +553,14 @@ site_conformance.write_csv(CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_NAME)
 results["site_conformance_time_distribution"].write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME
 )
+build_site_conformance_tod_distribution(
+    results["site_conformance_timestamp_detail"]
+).write_csv(CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME)
 if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
-    results["site_level_various_voltages"].write_csv(
-        CONFORMANCE_OUTPUT_DIR / "site_level_various_voltages.csv"
-    )
+    add_disconnect_voltage_lists(
+        results["site_level_various_voltages"],
+        results["phase_a_trip_attribution"],
+    ).write_csv(CONFORMANCE_OUTPUT_DIR / "site_level_various_voltages.csv")
 if GENERATE_RECONNECTION_SUMMARY:
     results["site_reconnection_summary"].with_columns(
         pl.format(
