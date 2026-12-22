@@ -252,6 +252,20 @@ def build_site_reconnection_summary(
     )
 
 
+def write_site_reconnection_summary_csv(summary, path, *, append=False):
+    """Write a site summary or append a batch with the delay list in one CSV field."""
+    rows = summary.with_columns(
+        pl.format(
+            "[{}]",
+            pl.col("reconnection_times_seconds")
+            .list.eval(pl.element().cast(pl.Utf8))
+            .list.join(", "),
+        ).alias("reconnection_times_seconds")
+    )
+    with path.open("ab" if append else "wb") as output_file:
+        rows.write_csv(output_file, include_header=not append)
+
+
 def add_disconnect_voltage_lists(site_summary, phase_a_records):
     """Add JSON lists of attributed LOS and OV1 disconnect voltages by site."""
     list_columns = [

@@ -22,6 +22,7 @@ from solar_analytics_workflow.config import (
     DAY_ANALYSIS_START,
     DAY_END,
     DAY_EXTRACTION_START,
+    GENERATE_RECONNECTION_SUMMARY,
     LOCAL_TIMEZONE,
     MAX_DISCONNECT_EDGE_GAP_SECONDS,
     PHASE_B_METHODS,
@@ -42,11 +43,15 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
+    SITE_RECONNECTION_SUMMARY_NAME,
+    SITE_RECONNECTION_SUMMARY_SCHEMA,
     add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
     build_site_conformance_tod_distribution,
+    build_site_reconnection_summary,
     build_sola_site_conformance,
+    write_site_reconnection_summary_csv,
 )
 from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
@@ -262,10 +267,22 @@ try:
     total_sites = eligible_sites.height
     print(f"Eligible sites to process: {total_sites}", flush=True)
 
-    # temporary csv files are stored here to push it on trino
-    # and then deleted after
     conformance_output_dir = TRINO_OUTPUT_DIR
     conformance_output_dir.mkdir(parents=True, exist_ok=True)
+    if GENERATE_RECONNECTION_SUMMARY:
+        # Keep the previous summary intact until all batches have been processed.
+        reconnection_summary_path = (
+            conformance_output_dir / SITE_RECONNECTION_SUMMARY_NAME
+        )
+        reconnection_batch_path = (
+            conformance_output_dir / f"{SITE_RECONNECTION_SUMMARY_NAME}.tmp"
+        )
+        write_site_reconnection_summary_csv(
+            pl.DataFrame(schema=SITE_RECONNECTION_SUMMARY_SCHEMA),
+            reconnection_batch_path,
+        )
+
+    # These temporary CSVs are removed after upload to Trino.
     conformance_output_path = (
         conformance_output_dir / "solA_conformance_trino_summary.csv"
     )
@@ -353,6 +370,7 @@ try:
     ):
         batch_daily_conformance_frames = []
         batch_site_conformance = []
+        batch_site_reconnection_summaries = []
         batch_site_thresholds = []
 
         # Split the downloaded batch back into individual sites using the
@@ -493,6 +511,7 @@ try:
                 prepared_site_days,
                 s_rated,
                 max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
+                retain_edge_details=GENERATE_RECONNECTION_SUMMARY,
             )
             batch_site_thresholds.append(phase_a_result["site_thresholds"])
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
@@ -557,6 +576,21 @@ try:
                 )
 
                 if threshold_method == PRIMARY_PHASE_B_METHOD:
+                    # Include unassessed sites, independently of daily reporting.
+                    if GENERATE_RECONNECTION_SUMMARY:
+                        batch_site_reconnection_summaries.append(
+                            build_site_reconnection_summary(
+                                site["site_id"],
+                                phase_a_result["site_day_edges"],
+                                los_threshold=site_conformance_frame[
+                                    "los_calculated_threshold_used"
+                                ].item(),
+                                ov1_threshold=site_conformance_frame[
+                                    "ov1_calculated_threshold_used"
+                                ].item(),
+                            )
+                        )
+
                     tod_distribution = build_site_conformance_tod_distribution(
                         phase_b_disconnect_supported[
                             "site_conformance_timestamp_detail"
@@ -996,6 +1030,13 @@ try:
             with conformance_output_path.open("ab") as output_file:
                 site_conformance.write_csv(output_file, include_header=False)
 
+        if batch_site_reconnection_summaries:
+            write_site_reconnection_summary_csv(
+                pl.concat(batch_site_reconnection_summaries),
+                reconnection_batch_path,
+                append=True,
+            )
+
         if batch_daily_conformance_frames:
             batch_daily_conformance = pl.concat(
                 batch_daily_conformance_frames,
@@ -1039,6 +1080,10 @@ try:
                     include_header=False,
                 )
             site_level_various_voltage_rows.clear()
+
+    if GENERATE_RECONNECTION_SUMMARY:
+        reconnection_batch_path.replace(reconnection_summary_path)
+        print(f"Saved reconnection summary to {reconnection_summary_path}", flush=True)
 
     site_conformance = pl.read_csv(
         conformance_output_path,

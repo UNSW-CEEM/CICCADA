@@ -49,6 +49,7 @@ from solar_analytics_workflow.reporting import (
     build_site_reconnection_summary,
     build_sola_conformance_exclusions,
     build_sola_site_conformance,
+    write_site_reconnection_summary_csv,
     write_sola_threshold_distribution_plots,
 )
 from solar_analytics_workflow.site_day_filtering import (
@@ -467,14 +468,10 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         results["phase_a_trip_attribution"],
     ).write_csv(CONFORMANCE_OUTPUT_DIR / "site_level_various_voltages.csv")
 if GENERATE_RECONNECTION_SUMMARY:
-    results["site_reconnection_summary"].with_columns(
-        pl.format(
-            "[{}]",
-            pl.col("reconnection_times_seconds")
-            .list.eval(pl.element().cast(pl.Utf8))
-            .list.join(", "),
-        ).alias("reconnection_times_seconds")
-    ).write_csv(CONFORMANCE_OUTPUT_DIR / SITE_RECONNECTION_SUMMARY_NAME)
+    write_site_reconnection_summary_csv(
+        results["site_reconnection_summary"],
+        CONFORMANCE_OUTPUT_DIR / SITE_RECONNECTION_SUMMARY_NAME,
+    )
 site_conformance_final_table.write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_FINAL_TABLE_NAME,
 )
