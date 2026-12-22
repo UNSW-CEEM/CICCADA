@@ -65,11 +65,14 @@ SITE_CONFORMANCE_SCHEMA = {
     "overall_lowest_disconnect_pass": pl.Boolean,
 }
 
-# The Trino runners still use SITE_CONFORMANCE_SCHEMA for their existing tables.
-LOCAL_SITE_CONFORMANCE_SCHEMA = {
-    **SITE_CONFORMANCE_SCHEMA,
+CLUSTER_TYPE_SCHEMA = {
     "los_cluster_type": pl.Utf8,
     "ov1_cluster_type": pl.Utf8,
+}
+
+CLASSIFIED_SITE_CONFORMANCE_SCHEMA = {
+    **SITE_CONFORMANCE_SCHEMA,
+    **CLUSTER_TYPE_SCHEMA,
     "overall_conformance_category": pl.Utf8,
 }
 
@@ -296,120 +299,72 @@ def build_site_conformance_table(
     phase_b_disconnect_supported,
     phase_b_lowest_disconnect,
 ):
-    calculated_conformance = (
-        phase_b_calculated["site_conformance"]
-        .select(
-            [
-                "site_id",
-                "threshold_method",
-                "los_threshold_used",
-                "ov1_threshold_used",
-                "los_lowest_disconnect_voltage",
-                "ov1_lowest_disconnect_voltage",
-                "los_responsible_count",
-                "los_conformant_count",
-                "los_conformance_pct",
-                "los_pass",
-                "ov1_responsible_count",
-                "ov1_conformant_count",
-                "ov1_conformance_pct",
-                "ov1_pass",
-                "overall_responsible_count",
-                "overall_conformant_count",
-                "overall_conformance_pct",
-                "overall_pass",
-            ]
-        )
-        .rename(
-            {
-                "los_threshold_used": "los_calculated_threshold_used",
-                "ov1_threshold_used": "ov1_calculated_threshold_used",
-                "los_responsible_count": "los_calculated_responsible_count",
-                "los_conformant_count": "los_calculated_conformant_count",
-                "los_conformance_pct": "los_calculated_conformance_pct",
-                "los_pass": "los_calculated_pass",
-                "ov1_responsible_count": "ov1_calculated_responsible_count",
-                "ov1_conformant_count": "ov1_calculated_conformant_count",
-                "ov1_conformance_pct": "ov1_calculated_conformance_pct",
-                "ov1_pass": "ov1_calculated_pass",
-                "overall_responsible_count": "overall_calculated_responsible_count",
-                "overall_conformant_count": "overall_calculated_conformant_count",
-                "overall_conformance_pct": "overall_calculated_conformance_pct",
-                "overall_pass": "overall_calculated_pass",
-            }
-        )
-    )
-    disconnect_supported_conformance = phase_b_disconnect_supported[
-        "site_conformance"
-    ].select(
-        [
-            "los_disconnect_support_added_count",
-            "ov1_disconnect_support_added_count",
-            "los_disconnect_supported_responsible_count",
-            "los_disconnect_supported_conformant_count",
-            "los_disconnect_supported_conformance_pct",
-            "los_disconnect_supported_pass",
-            "ov1_disconnect_supported_responsible_count",
-            "ov1_disconnect_supported_conformant_count",
-            "ov1_disconnect_supported_conformance_pct",
-            "ov1_disconnect_supported_pass",
-            "overall_disconnect_supported_responsible_count",
-            "overall_disconnect_supported_conformant_count",
-            "overall_disconnect_supported_conformance_pct",
-            "overall_disconnect_supported_pass",
+    """Combine the three Phase B cases for each site and threshold method."""
+    calculated = phase_b_calculated["site_conformance"]
+    supported = phase_b_disconnect_supported["site_conformance"]
+    lowest = phase_b_lowest_disconnect["site_conformance"]
+    if calculated.is_empty() and supported.is_empty() and lowest.is_empty():
+        return pl.DataFrame(schema={**SITE_CONFORMANCE_SCHEMA, **CLUSTER_TYPE_SCHEMA})
+    if calculated.is_empty() or supported.is_empty() or lowest.is_empty():
+        raise ValueError("All three Phase B cases are required for site reporting.")
+
+    keys = ["site_id", "threshold_method"]
+
+    def case_metrics(case):
+        return [
+            pl.col(f"{scope}_{metric}").alias(f"{scope}_{case}_{metric}")
+            for scope in ("los", "ov1", "overall")
+            for metric in (
+                "responsible_count",
+                "conformant_count",
+                "conformance_pct",
+                "pass",
+            )
         ]
+
+    calculated = calculated.select(
+        *keys,
+        pl.col("los_threshold_used").alias("los_calculated_threshold_used"),
+        pl.col("ov1_threshold_used").alias("ov1_calculated_threshold_used"),
+        "los_lowest_disconnect_voltage",
+        "ov1_lowest_disconnect_voltage",
+        "los_cluster_type",
+        "ov1_cluster_type",
+        *case_metrics("calculated"),
     )
-    lowest_disconnect_conformance = (
-        phase_b_lowest_disconnect["site_conformance"]
-        .select(
-            [
-                "los_threshold_used",
-                "ov1_threshold_used",
-                "los_responsible_count",
-                "los_conformant_count",
-                "los_conformance_pct",
-                "los_pass",
-                "ov1_responsible_count",
-                "ov1_conformant_count",
-                "ov1_conformance_pct",
-                "ov1_pass",
-                "overall_responsible_count",
-                "overall_conformant_count",
-                "overall_conformance_pct",
-                "overall_pass",
-            ]
-        )
-        .rename(
-            {
-                "los_threshold_used": "los_lowest_disconnect_threshold_used",
-                "ov1_threshold_used": "ov1_lowest_disconnect_threshold_used",
-                "los_responsible_count": "los_lowest_disconnect_responsible_count",
-                "los_conformant_count": "los_lowest_disconnect_conformant_count",
-                "los_conformance_pct": "los_lowest_disconnect_conformance_pct",
-                "los_pass": "los_lowest_disconnect_pass",
-                "ov1_responsible_count": "ov1_lowest_disconnect_responsible_count",
-                "ov1_conformant_count": "ov1_lowest_disconnect_conformant_count",
-                "ov1_conformance_pct": "ov1_lowest_disconnect_conformance_pct",
-                "ov1_pass": "ov1_lowest_disconnect_pass",
-                "overall_responsible_count": "overall_lowest_disconnect_responsible_count",
-                "overall_conformant_count": "overall_lowest_disconnect_conformant_count",
-                "overall_conformance_pct": "overall_lowest_disconnect_conformance_pct",
-                "overall_pass": "overall_lowest_disconnect_pass",
-            }
-        )
+    supported = supported.select(
+        *keys,
+        "los_disconnect_support_added_count",
+        "ov1_disconnect_support_added_count",
+        "los_disconnect_supported_responsible_count",
+        "los_disconnect_supported_conformant_count",
+        "los_disconnect_supported_conformance_pct",
+        "los_disconnect_supported_pass",
+        "ov1_disconnect_supported_responsible_count",
+        "ov1_disconnect_supported_conformant_count",
+        "ov1_disconnect_supported_conformance_pct",
+        "ov1_disconnect_supported_pass",
+        "overall_disconnect_supported_responsible_count",
+        "overall_disconnect_supported_conformant_count",
+        "overall_disconnect_supported_conformance_pct",
+        "overall_disconnect_supported_pass",
     )
-    return pl.concat(
-        [
-            calculated_conformance,
-            disconnect_supported_conformance,
-            lowest_disconnect_conformance,
-        ],
-        how="horizontal",
+    lowest = lowest.select(
+        *keys,
+        pl.col("los_threshold_used").alias("los_lowest_disconnect_threshold_used"),
+        pl.col("ov1_threshold_used").alias("ov1_lowest_disconnect_threshold_used"),
+        *case_metrics("lowest_disconnect"),
     )
+    combined = calculated.join(
+        supported, on=keys, how="inner", validate="1:1", maintain_order="left"
+    ).join(lowest, on=keys, how="inner", validate="1:1", maintain_order="left")
+    if not (combined.height == calculated.height == supported.height == lowest.height):
+        raise ValueError("Phase B cases have different site IDs or threshold methods.")
+    return combined
 
 
 def add_overall_conformance_category(site_conformance):
-    """Classify local sites without changing any Phase B pass flags."""
+    """Classify sites without changing any Phase B pass flags."""
     high_variability = pl.any_horizontal(
         pl.col("los_cluster_type") == "multimodal",
         pl.col("ov1_cluster_type") == "multimodal",
@@ -429,34 +384,30 @@ def add_overall_conformance_category(site_conformance):
     )
 
 
-def build_sola_site_conformance(results):
+def build_sola_site_conformance(results, *, schema=CLASSIFIED_SITE_CONFORMANCE_SCHEMA):
+    """Validate and format one conformance row per Phase A site in the cohort or batch."""
     site_conformance = results["site_conformance"]
     site_thresholds = results["site_thresholds"]
     if site_conformance.is_empty() and site_thresholds.is_empty():
-        return pl.DataFrame(schema=LOCAL_SITE_CONFORMANCE_SCHEMA)
+        return pl.DataFrame(schema=schema)
     if site_conformance.is_empty() or site_thresholds.is_empty():
         raise ValueError(
             "SolA conformance and threshold tables must contain the same sites."
         )
 
-    combined_site_ids = site_conformance.select("site_id").join(
+    matched = site_conformance.select("site_id").join(
         site_thresholds.select("site_id"),
         on="site_id",
         how="inner",
         validate="1:1",
     )
-    if (
-        combined_site_ids.height != site_conformance.height
-        or combined_site_ids.height != site_thresholds.height
-    ):
+    if not (matched.height == site_thresholds.height == site_conformance.height):
         raise ValueError(
             "SolA conformance and threshold tables have different site IDs."
         )
 
     return (
-        site_conformance.select(list(LOCAL_SITE_CONFORMANCE_SCHEMA))
-        .cast(LOCAL_SITE_CONFORMANCE_SCHEMA, strict=False)
-        .sort("site_id")
+        site_conformance.select(list(schema)).cast(schema, strict=False).sort("site_id")
     )
 
 
@@ -536,8 +487,8 @@ def build_site_conformance_tod_distribution(timestamp_detail):
     )
 
 
-def build_local_conformance_final_table(site_conformance):
-    """Summarize local categories using each case's own assessed sites."""
+def build_method_conformance_final_table(site_conformance):
+    """Summarize categories using each case's own assessed sites."""
     category = pl.col("overall_conformance_category")
     high_variability = category == "non_conformant_variability"
 
@@ -584,112 +535,6 @@ def build_local_conformance_final_table(site_conformance):
             for count, label in percentage_labels.items()
         )
     )
-
-
-def build_method_conformance_final_table(site_conformance):
-    calculated = (
-        site_conformance.group_by("threshold_method", maintain_order=True)
-        .agg(
-            [
-                pl.col("site_id").n_unique().alias("Eligible Sites After Filtering"),
-                pl.col("overall_calculated_pass")
-                .is_not_null()
-                .sum()
-                .alias("Sites Assessed"),
-                pl.col("overall_calculated_pass")
-                .is_null()
-                .sum()
-                .alias("Unassessed Sites"),
-                pl.col("overall_calculated_pass")
-                .eq(True)
-                .fill_null(False)
-                .sum()
-                .alias("Conformant Sites"),
-                pl.col("overall_calculated_pass")
-                .eq(False)
-                .fill_null(False)
-                .sum()
-                .alias("Non-Conformant Sites"),
-            ]
-        )
-        .with_columns(pl.lit("calculated").alias("Case"))
-    )
-    disconnect_supported = (
-        site_conformance.group_by("threshold_method", maintain_order=True)
-        .agg(
-            [
-                pl.col("site_id").n_unique().alias("Eligible Sites After Filtering"),
-                pl.col("overall_disconnect_supported_pass")
-                .is_not_null()
-                .sum()
-                .alias("Sites Assessed"),
-                pl.col("overall_disconnect_supported_pass")
-                .is_null()
-                .sum()
-                .alias("Unassessed Sites"),
-                pl.col("overall_disconnect_supported_pass")
-                .eq(True)
-                .fill_null(False)
-                .sum()
-                .alias("Conformant Sites"),
-                pl.col("overall_disconnect_supported_pass")
-                .eq(False)
-                .fill_null(False)
-                .sum()
-                .alias("Non-Conformant Sites"),
-            ]
-        )
-        .with_columns(pl.lit("disconnect_supported").alias("Case"))
-    )
-    lowest_disconnect = (
-        site_conformance.group_by("threshold_method", maintain_order=True)
-        .agg(
-            [
-                pl.col("site_id").n_unique().alias("Eligible Sites After Filtering"),
-                pl.col("overall_lowest_disconnect_pass")
-                .is_not_null()
-                .sum()
-                .alias("Sites Assessed"),
-                pl.col("overall_lowest_disconnect_pass")
-                .is_null()
-                .sum()
-                .alias("Unassessed Sites"),
-                pl.col("overall_lowest_disconnect_pass")
-                .eq(True)
-                .fill_null(False)
-                .sum()
-                .alias("Conformant Sites"),
-                pl.col("overall_lowest_disconnect_pass")
-                .eq(False)
-                .fill_null(False)
-                .sum()
-                .alias("Non-Conformant Sites"),
-            ]
-        )
-        .with_columns(pl.lit("lowest_disconnect").alias("Case"))
-    )
-    final_table = (
-        pl.concat([calculated, disconnect_supported, lowest_disconnect])
-        .with_columns(
-            (pl.col("Conformant Sites") / pl.col("Sites Assessed") * 100.0)
-            .round(2)
-            .alias("Conformance Percentage (% of Assessed)")
-        )
-        .rename({"threshold_method": "Method Used"})
-        .select(
-            [
-                "Method Used",
-                "Case",
-                "Eligible Sites After Filtering",
-                "Sites Assessed",
-                "Unassessed Sites",
-                "Conformant Sites",
-                "Non-Conformant Sites",
-                "Conformance Percentage (% of Assessed)",
-            ]
-        )
-    )
-    return final_table
 
 
 def build_sola_conformance_exclusions(results):

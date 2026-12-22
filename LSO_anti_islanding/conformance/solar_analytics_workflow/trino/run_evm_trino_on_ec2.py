@@ -38,15 +38,18 @@ from solar_analytics_workflow.data_cleaning import (
 from solar_analytics_workflow.preprocessing import STATE_TIMEZONES
 from solar_analytics_workflow.rated_capacity import add_s_rated_capacity
 from solar_analytics_workflow.reporting import (
-    SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
-)
-from solar_analytics_workflow.reporting import (
+    CLUSTER_TYPE_SCHEMA,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
+    add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
     build_site_conformance_tod_distribution,
+    build_sola_site_conformance,
+)
+from solar_analytics_workflow.reporting import (
+    SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
 )
 from solar_analytics_workflow.site_day_filtering import (
     summarize_solar_analytics_day_eligibility,
@@ -70,8 +73,9 @@ EVM_TRINO_SITE_BATCH_SIZE = 10  # num sites queried at once
 SITE_CONFORMANCE_SCHEMA = {
     **REPORTING_SITE_CONFORMANCE_SCHEMA,
     "disconnect_supported_assessment_status": pl.Utf8,
+    **CLUSTER_TYPE_SCHEMA,
+    "overall_conformance_category": pl.Utf8,
 }
-site_conformance_rows = []
 site_conformance_time_distribution_rows = []
 site_conformance_tod_distribution_rows = []
 site_level_various_voltage_rows = []
@@ -348,6 +352,8 @@ try:
         circuit_data,
     ):
         batch_daily_conformance_frames = []
+        batch_site_conformance = []
+        batch_site_thresholds = []
 
         # Split the downloaded batch back into individual sites using the
         # site-to-circuit mapping.
@@ -488,6 +494,7 @@ try:
                 s_rated,
                 max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
             )
+            batch_site_thresholds.append(phase_a_result["site_thresholds"])
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
                 site_level_various_voltage_rows.append(
                     phase_a_result["site_level_various_voltages"]
@@ -528,19 +535,25 @@ try:
                     phase_b_disconnect_supported,
                     phase_b_lowest_disconnect,
                 )
-                site_conformance = site_conformance_frame.to_dicts()[0]
-                overall_pass = site_conformance["overall_disconnect_supported_pass"]
+                site_conformance_frame = add_overall_conformance_category(
+                    site_conformance_frame
+                )
+                # Daily reporting and curtailment use the original pass flag.
+                overall_pass = site_conformance_frame[
+                    "overall_disconnect_supported_pass"
+                ].item()
                 if overall_pass is None:
                     assessment_status = "unassessed"
                 elif overall_pass:
                     assessment_status = "conformant"
                 else:
                     assessment_status = "non-conformant"
-                site_conformance_rows.append(
-                    {
-                        **site_conformance,
-                        "disconnect_supported_assessment_status": assessment_status,
-                    }
+                batch_site_conformance.append(
+                    site_conformance_frame.with_columns(
+                        pl.lit(assessment_status).alias(
+                            "disconnect_supported_assessment_status"
+                        )
+                    )
                 )
 
                 if threshold_method == PRIMARY_PHASE_B_METHOD:
@@ -972,9 +985,16 @@ try:
                     ]
                 )
 
-            # investigate
-
-            # save in table form back to trino
+        if batch_site_thresholds:
+            site_conformance = build_sola_site_conformance(
+                {
+                    "site_conformance": pl.concat(batch_site_conformance),
+                    "site_thresholds": pl.concat(batch_site_thresholds),
+                },
+                schema=SITE_CONFORMANCE_SCHEMA,
+            )
+            with conformance_output_path.open("ab") as output_file:
+                site_conformance.write_csv(output_file, include_header=False)
 
         if batch_daily_conformance_frames:
             batch_daily_conformance = pl.concat(
@@ -992,18 +1012,6 @@ try:
                 flush=True,
             )
 
-        if site_conformance_rows:
-            print("appending data to csv")
-            site_conformance = pl.DataFrame(
-                site_conformance_rows,
-                schema=SITE_CONFORMANCE_SCHEMA,
-            )
-            with conformance_output_path.open("ab") as output_file:
-                site_conformance.write_csv(
-                    output_file,
-                    include_header=False,
-                )
-            site_conformance_rows.clear()
         if site_conformance_time_distribution_rows:
             time_distribution = pl.concat(
                 site_conformance_time_distribution_rows,
@@ -1036,7 +1044,45 @@ try:
         conformance_output_path,
         schema_overrides=SITE_CONFORMANCE_SCHEMA,
     )
-    final_table = build_method_conformance_final_table(site_conformance)
+    # Keep the original dashboard columns as totals. The extra fields show
+    # how those totals split into the four assessed categories.
+    final_table = build_method_conformance_final_table(site_conformance).select(
+        threshold_method=pl.col("Method Used"),
+        case=pl.col("Case"),
+        eligible_sites_after_filtering=pl.col("Eligible Sites After Filtering").cast(
+            pl.Int64
+        ),
+        sites_assessed=pl.col("Sites Assessed").cast(pl.Int64),
+        unassessed_sites=pl.col("Unassessed Sites").cast(pl.Int64),
+        conformant_sites=pl.col("Total Conformant Sites").cast(pl.Int64),
+        non_conformant_sites=pl.col("Total Non-Conformant Sites").cast(pl.Int64),
+        conformance_percentage_pct=pl.col(
+            "Total Conformance Percentage (% of Assessed)"
+        ),
+        conformant_sites_excluding_erratic=pl.col("Conformant Sites").cast(pl.Int64),
+        conformant_erratic_sites=pl.col("Conformant (Erratic) Sites").cast(pl.Int64),
+        non_conformant_high_variability_sites=pl.col(
+            "Non-Conformant (High Variability) Sites"
+        ).cast(pl.Int64),
+        non_conformant_sites_excluding_high_variability=pl.col(
+            "Non-Conformant Sites"
+        ).cast(pl.Int64),
+        conformant_excluding_erratic_pct=pl.col(
+            "Conformant Percentage (% of Assessed)"
+        ),
+        conformant_erratic_pct=pl.col(
+            "Conformant (Erratic) Percentage (% of Assessed)"
+        ),
+        non_conformant_high_variability_pct=pl.col(
+            "Non-Conformant (High Variability) Percentage (% of Assessed)"
+        ),
+        non_conformant_excluding_high_variability_pct=pl.col(
+            "Non-Conformant Percentage (% of Assessed)"
+        ),
+        non_conformance_percentage_pct=pl.col(
+            "Total Non-Conformance Percentage (% of Assessed)"
+        ),
+    )
 
     # push data to trino
     iceberg_exec("DROP TABLE IF EXISTS lso_anti_islanding_conformance")
@@ -1088,7 +1134,10 @@ try:
             overall_lowest_disconnect_conformant_count BIGINT,
             overall_lowest_disconnect_conformance_pct DOUBLE,
             overall_lowest_disconnect_pass BOOLEAN,
-            disconnect_supported_assessment_status VARCHAR
+            disconnect_supported_assessment_status VARCHAR,
+            los_cluster_type VARCHAR,
+            ov1_cluster_type VARCHAR,
+            overall_conformance_category VARCHAR
         )
         WITH (format = 'PARQUET')
     """)
@@ -1177,26 +1226,6 @@ try:
         flush=True,
     )
 
-    final_table = final_table.rename(
-        {
-            "Method Used": "threshold_method",
-            "Case": "case",
-            "Eligible Sites After Filtering": "eligible_sites_after_filtering",
-            "Sites Assessed": "sites_assessed",
-            "Unassessed Sites": "unassessed_sites",
-            "Conformant Sites": "conformant_sites",
-            "Non-Conformant Sites": "non_conformant_sites",
-            "Conformance Percentage (% of Assessed)": "conformance_percentage_pct",
-        }
-    ).cast(
-        {
-            "eligible_sites_after_filtering": pl.Int64,
-            "sites_assessed": pl.Int64,
-            "unassessed_sites": pl.Int64,
-            "conformant_sites": pl.Int64,
-            "non_conformant_sites": pl.Int64,
-        }
-    )
     iceberg_exec("DROP TABLE IF EXISTS lso_anti_islanding_conformance_final_table")
     iceberg_exec("""
         CREATE TABLE lso_anti_islanding_conformance_final_table (
@@ -1207,7 +1236,16 @@ try:
             unassessed_sites BIGINT,
             conformant_sites BIGINT,
             non_conformant_sites BIGINT,
-            conformance_percentage_pct DOUBLE
+            conformance_percentage_pct DOUBLE,
+            conformant_sites_excluding_erratic BIGINT,
+            conformant_erratic_sites BIGINT,
+            non_conformant_high_variability_sites BIGINT,
+            non_conformant_sites_excluding_high_variability BIGINT,
+            conformant_excluding_erratic_pct DOUBLE,
+            conformant_erratic_pct DOUBLE,
+            non_conformant_high_variability_pct DOUBLE,
+            non_conformant_excluding_high_variability_pct DOUBLE,
+            non_conformance_percentage_pct DOUBLE
         )
         WITH (format = 'PARQUET')
     """)

@@ -43,7 +43,8 @@ from solar_analytics_workflow.reporting import (
     SITE_RECONNECTION_SUMMARY_SCHEMA,
     add_disconnect_voltage_lists,
     add_overall_conformance_category,
-    build_local_conformance_final_table,
+    build_method_conformance_final_table,
+    build_site_conformance_table,
     build_site_conformance_tod_distribution,
     build_site_reconnection_summary,
     build_sola_conformance_exclusions,
@@ -260,106 +261,10 @@ for site_index, site_id in enumerate(candidate_site_ids, start=1):
         tau=0.0,
     )
 
-    calculated_conformance = phase_b_calculated["site_conformance"].select(
-        [
-            "site_id",
-            "threshold_method",
-            pl.col("los_threshold_used").alias("los_calculated_threshold_used"),
-            pl.col("ov1_threshold_used").alias("ov1_calculated_threshold_used"),
-            "los_lowest_disconnect_voltage",
-            "ov1_lowest_disconnect_voltage",
-            "los_cluster_type",
-            "ov1_cluster_type",
-            pl.col("los_responsible_count").alias("los_calculated_responsible_count"),
-            pl.col("los_conformant_count").alias("los_calculated_conformant_count"),
-            pl.col("los_conformance_pct").alias("los_calculated_conformance_pct"),
-            pl.col("los_pass").alias("los_calculated_pass"),
-            pl.col("ov1_responsible_count").alias("ov1_calculated_responsible_count"),
-            pl.col("ov1_conformant_count").alias("ov1_calculated_conformant_count"),
-            pl.col("ov1_conformance_pct").alias("ov1_calculated_conformance_pct"),
-            pl.col("ov1_pass").alias("ov1_calculated_pass"),
-            pl.col("overall_responsible_count").alias(
-                "overall_calculated_responsible_count"
-            ),
-            pl.col("overall_conformant_count").alias(
-                "overall_calculated_conformant_count"
-            ),
-            pl.col("overall_conformance_pct").alias(
-                "overall_calculated_conformance_pct"
-            ),
-            pl.col("overall_pass").alias("overall_calculated_pass"),
-        ]
-    )
-    disconnect_supported_conformance = phase_b_disconnect_supported[
-        "site_conformance"
-    ].select(
-        [
-            "site_id",
-            "threshold_method",
-            "los_disconnect_support_added_count",
-            "ov1_disconnect_support_added_count",
-            "los_disconnect_supported_responsible_count",
-            "los_disconnect_supported_conformant_count",
-            "los_disconnect_supported_conformance_pct",
-            "los_disconnect_supported_pass",
-            "ov1_disconnect_supported_responsible_count",
-            "ov1_disconnect_supported_conformant_count",
-            "ov1_disconnect_supported_conformance_pct",
-            "ov1_disconnect_supported_pass",
-            "overall_disconnect_supported_responsible_count",
-            "overall_disconnect_supported_conformant_count",
-            "overall_disconnect_supported_conformance_pct",
-            "overall_disconnect_supported_pass",
-        ]
-    )
-    lowest_disconnect_conformance = phase_b_lowest_disconnect[
-        "site_conformance"
-    ].select(
-        [
-            "site_id",
-            "threshold_method",
-            pl.col("los_threshold_used").alias("los_lowest_disconnect_threshold_used"),
-            pl.col("ov1_threshold_used").alias("ov1_lowest_disconnect_threshold_used"),
-            pl.col("los_responsible_count").alias(
-                "los_lowest_disconnect_responsible_count"
-            ),
-            pl.col("los_conformant_count").alias(
-                "los_lowest_disconnect_conformant_count"
-            ),
-            pl.col("los_conformance_pct").alias(
-                "los_lowest_disconnect_conformance_pct"
-            ),
-            pl.col("los_pass").alias("los_lowest_disconnect_pass"),
-            pl.col("ov1_responsible_count").alias(
-                "ov1_lowest_disconnect_responsible_count"
-            ),
-            pl.col("ov1_conformant_count").alias(
-                "ov1_lowest_disconnect_conformant_count"
-            ),
-            pl.col("ov1_conformance_pct").alias(
-                "ov1_lowest_disconnect_conformance_pct"
-            ),
-            pl.col("ov1_pass").alias("ov1_lowest_disconnect_pass"),
-            pl.col("overall_responsible_count").alias(
-                "overall_lowest_disconnect_responsible_count"
-            ),
-            pl.col("overall_conformant_count").alias(
-                "overall_lowest_disconnect_conformant_count"
-            ),
-            pl.col("overall_conformance_pct").alias(
-                "overall_lowest_disconnect_conformance_pct"
-            ),
-            pl.col("overall_pass").alias("overall_lowest_disconnect_pass"),
-        ]
-    )
-    site_conformance = calculated_conformance.join(
-        disconnect_supported_conformance,
-        on=["site_id", "threshold_method"],
-        how="inner",
-    ).join(
-        lowest_disconnect_conformance,
-        on=["site_id", "threshold_method"],
-        how="inner",
+    site_conformance = build_site_conformance_table(
+        phase_b_calculated,
+        phase_b_disconnect_supported,
+        phase_b_lowest_disconnect,
     )
     site_conformance = add_overall_conformance_category(site_conformance)
     site_conformance_rows.append(site_conformance)
@@ -548,7 +453,7 @@ results = {
 CONFORMANCE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 site_conformance = build_sola_site_conformance(results)
 conformance_exclusions = build_sola_conformance_exclusions(results)
-site_conformance_final_table = build_local_conformance_final_table(site_conformance)
+site_conformance_final_table = build_method_conformance_final_table(site_conformance)
 site_conformance.write_csv(CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_NAME)
 results["site_conformance_time_distribution"].write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_TIME_DISTRIBUTION_NAME
