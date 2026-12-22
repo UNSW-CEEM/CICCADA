@@ -46,6 +46,7 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
     SITE_RECONNECTION_SUMMARY_NAME,
     SITE_RECONNECTION_SUMMARY_SCHEMA,
+    add_disconnect_voltage_lists,
     add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
@@ -92,6 +93,11 @@ SITE_CONFORMANCE_SCHEMA = {
     "disconnect_supported_assessment_status": pl.Utf8,
     **CLUSTER_TYPE_SCHEMA,
     "overall_conformance_category": pl.Utf8,
+}
+SITE_VOLTAGE_EXPORT_SCHEMA = {
+    **SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA,
+    "all_los_disconnect_voltages": pl.Utf8,
+    "all_ov1_disconnect_voltages": pl.Utf8,
 }
 
 LIMITED_OUTPUT_DIR = TRINO_LIMITED_OUTPUT_DIR
@@ -308,12 +314,10 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
     if site_level_various_voltages_path.exists():
         site_level_various_voltages = pl.read_csv(
             site_level_various_voltages_path,
-            schema_overrides=SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA,
+            schema_overrides=SITE_VOLTAGE_EXPORT_SCHEMA,
         ).filter(pl.col("site_id").is_in(completed_site_ids.implode()))
     else:
-        site_level_various_voltages = pl.DataFrame(
-            schema=SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA
-        )
+        site_level_various_voltages = pl.DataFrame(schema=SITE_VOLTAGE_EXPORT_SCHEMA)
     site_level_various_voltages.write_csv(site_level_various_voltages_path)
     if not site_level_various_voltages.is_empty():
         site_level_various_voltage_rows.append(site_level_various_voltages)
@@ -540,9 +544,11 @@ with local_trino_engine(
                 retain_edge_details=GENERATE_RECONNECTION_SUMMARY,
             )
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
-                site_level_various_voltage_rows.append(
-                    phase_a_result["site_level_various_voltages"]
+                site_voltage_row = add_disconnect_voltage_lists(
+                    phase_a_result["site_level_various_voltages"],
+                    phase_a_result["records"],
                 )
+                site_level_various_voltage_rows.append(site_voltage_row)
             phase_b_calculated = run_phase_b_for_site(
                 site["site_id"],
                 prepared_site_days,
@@ -782,13 +788,8 @@ with local_trino_engine(
                 LIMITED_OUTPUT_DIR / "site_conformance_final_table.csv",
             )
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
-                with (LIMITED_OUTPUT_DIR / "site_level_various_voltages.csv").open(
-                    "ab"
-                ) as output_file:
-                    phase_a_result["site_level_various_voltages"].write_csv(
-                        output_file,
-                        include_header=False,
-                    )
+                with site_level_various_voltages_path.open("ab") as output_file:
+                    site_voltage_row.write_csv(output_file, include_header=False)
             if GENERATE_RECONNECTION_SUMMARY:
                 write_site_reconnection_summary_csv(
                     site_reconnection_summary,
@@ -834,11 +835,9 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
     site_level_various_voltages = (
         pl.concat(site_level_various_voltage_rows, how="vertical")
         if site_level_various_voltage_rows
-        else pl.DataFrame(schema=SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA)
+        else pl.DataFrame(schema=SITE_VOLTAGE_EXPORT_SCHEMA)
     )
-    site_level_various_voltages.write_csv(
-        LIMITED_OUTPUT_DIR / "site_level_various_voltages.csv"
-    )
+    site_level_various_voltages.write_csv(site_level_various_voltages_path)
 
 if phase_a_record_frames:
     write_sola_threshold_distribution_plots(
