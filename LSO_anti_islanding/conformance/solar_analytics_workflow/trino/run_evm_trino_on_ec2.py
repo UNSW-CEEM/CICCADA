@@ -72,6 +72,7 @@ from solar_analytics_workflow.trino.trino_connection_on_ec2 import (
 )
 
 EVM_TRINO_SITE_BATCH_SIZE = 10  # num sites queried at once
+RECONNECTION_SUMMARY_TABLE = "lso_anti_islanding_conformance_reconnection_summary_times"
 
 # these are the columns for conformance results that will be pushed to trino
 # and utilised for grafana plotting
@@ -1083,7 +1084,7 @@ try:
 
     if GENERATE_RECONNECTION_SUMMARY:
         reconnection_batch_path.replace(reconnection_summary_path)
-        print(f"Saved reconnection summary to {reconnection_summary_path}", flush=True)
+        print(f"Staged reconnection summary at {reconnection_summary_path}", flush=True)
 
     site_conformance = pl.read_csv(
         conformance_output_path,
@@ -1348,11 +1349,46 @@ try:
             flush=True,
         )
 
+    if GENERATE_RECONNECTION_SUMMARY:
+        # The CSV stores each site's list of delays as a single text field.
+        reconnection_summary = pl.read_csv(
+            reconnection_summary_path,
+            schema_overrides={
+                **SITE_RECONNECTION_SUMMARY_SCHEMA,
+                "reconnection_times_seconds": pl.Utf8,
+            },
+        )
+        iceberg_exec(f"DROP TABLE IF EXISTS {RECONNECTION_SUMMARY_TABLE}")
+        iceberg_exec(f"""
+            CREATE TABLE {RECONNECTION_SUMMARY_TABLE} (
+                site_id BIGINT,
+                reconnection_times_seconds VARCHAR,
+                unresolved_event_count BIGINT,
+                unresolved_recovery_observed_count BIGINT,
+                unresolved_no_recovery_observed_count BIGINT,
+                unresolved_no_voltage_clearance_count BIGINT
+            )
+            WITH (format = 'PARQUET')
+        """)
+        rows_written = reconnection_summary.write_database(
+            table_name=RECONNECTION_SUMMARY_TABLE,
+            connection=engine,
+            if_table_exists="append",
+            engine_options={"chunksize": 250, "method": "multi"},
+        )
+        print(
+            f"Uploaded reconnection summary to {RECONNECTION_SUMMARY_TABLE}: "
+            f"{rows_written} rows",
+            flush=True,
+        )
+
     conformance_output_path.unlink(missing_ok=True)
     time_distribution_output_path.unlink(missing_ok=True)
     tod_distribution_output_path.unlink(missing_ok=True)
     if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         site_level_various_voltages_path.unlink(missing_ok=True)
+    if GENERATE_RECONNECTION_SUMMARY:
+        reconnection_summary_path.unlink(missing_ok=True)
     print("Removed temporary conformance CSV files", flush=True)
 
 finally:
