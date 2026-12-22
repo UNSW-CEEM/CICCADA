@@ -21,6 +21,7 @@ from solar_analytics_workflow.config import (
     DAY_ANALYSIS_START,
     DAY_END,
     DAY_EXTRACTION_START,
+    GENERATE_RECONNECTION_SUMMARY,
     GENERATE_SITE_PLOTS,
     LOCAL_TIMEZONE,
     MAX_DISCONNECT_EDGE_GAP_SECONDS,
@@ -46,10 +47,14 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
+    SITE_RECONNECTION_SUMMARY_NAME,
+    SITE_RECONNECTION_SUMMARY_SCHEMA,
     add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
     build_site_conformance_tod_distribution,
+    build_site_reconnection_summary,
+    write_site_reconnection_summary_csv,
 )
 from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
@@ -101,6 +106,7 @@ LIMITED_TIME_DISTRIBUTION_PATH = (
 LIMITED_TOD_DISTRIBUTION_PATH = (
     LIMITED_OUTPUT_DIR / SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME
 )
+LIMITED_RECONNECTION_SUMMARY_PATH = LIMITED_OUTPUT_DIR / SITE_RECONNECTION_SUMMARY_NAME
 LIMITED_COMPLETED_SITES_PATH = LIMITED_OUTPUT_DIR / "completed_sites.csv"
 # need the file lso_anti_islanding_conformance from trino
 # make sure it is updated
@@ -345,6 +351,23 @@ site_conformance_tod_distribution_rows = (
     [tod_distribution] if not tod_distribution.is_empty() else []
 )
 
+if GENERATE_RECONNECTION_SUMMARY:
+    if LIMITED_RECONNECTION_SUMMARY_PATH.exists():
+        # On resume, keep only completed sites. Delay lists are already CSV text.
+        reconnection_summary = pl.read_csv(
+            LIMITED_RECONNECTION_SUMMARY_PATH,
+            schema_overrides={
+                **SITE_RECONNECTION_SUMMARY_SCHEMA,
+                "reconnection_times_seconds": pl.Utf8,
+            },
+        ).filter(pl.col("site_id").is_in(completed_site_ids.implode()))
+        reconnection_summary.write_csv(LIMITED_RECONNECTION_SUMMARY_PATH)
+    else:
+        write_site_reconnection_summary_csv(
+            pl.DataFrame(schema=SITE_RECONNECTION_SUMMARY_SCHEMA),
+            LIMITED_RECONNECTION_SUMMARY_PATH,
+        )
+
 site_level_various_voltage_rows = []
 if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
     site_level_various_voltages_path = (
@@ -582,6 +605,7 @@ with local_trino_engine(
                 prepared_site_days,
                 s_rated,
                 max_disconnect_edge_gap_seconds=MAX_DISCONNECT_EDGE_GAP_SECONDS,
+                retain_edge_details=GENERATE_RECONNECTION_SUMMARY,
             )
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
                 site_level_various_voltage_rows.append(
@@ -645,6 +669,14 @@ with local_trino_engine(
             site_conformance_tod_distribution_rows.append(tod_distribution)
 
             conformance = site_conformance_frame.row(0, named=True)
+            if GENERATE_RECONNECTION_SUMMARY:
+                site_reconnection_summary = build_site_reconnection_summary(
+                    site["site_id"],
+                    phase_a_result["site_day_edges"],
+                    los_threshold=conformance["los_calculated_threshold_used"],
+                    ov1_threshold=conformance["ov1_calculated_threshold_used"],
+                )
+
             supported_pct = conformance["overall_disconnect_supported_conformance_pct"]
             pct_label = f"{supported_pct:.1f}%" if supported_pct is not None else "N/A"
             print(
@@ -829,6 +861,12 @@ with local_trino_engine(
                         output_file,
                         include_header=False,
                     )
+            if GENERATE_RECONNECTION_SUMMARY:
+                write_site_reconnection_summary_csv(
+                    site_reconnection_summary,
+                    LIMITED_RECONNECTION_SUMMARY_PATH,
+                    append=True,
+                )
             with LIMITED_COMPLETED_SITES_PATH.open("ab") as output_file:
                 pl.DataFrame(
                     {"site_id": [site["site_id"]]},
