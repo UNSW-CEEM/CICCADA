@@ -4,10 +4,6 @@ from math import isfinite
 from pathlib import Path
 
 import polars as pl
-from solar_analytics_workflow.plotting import (
-    plot_site_threshold_distribution,
-    plot_site_threshold_distribution_extremes,
-)
 
 SITE_CONFORMANCE_NAME = "site_conformance.csv"
 SITE_CONFORMANCE_FINAL_TABLE_NAME = "site_conformance_final_table.csv"
@@ -74,6 +70,47 @@ CLASSIFIED_SITE_CONFORMANCE_SCHEMA = {
     **SITE_CONFORMANCE_SCHEMA,
     **CLUSTER_TYPE_SCHEMA,
     "overall_conformance_category": pl.Utf8,
+}
+
+# Column order matches lso_anti_islanding_conformance_daily in both EC2 runners.
+SITE_DAILY_CONFORMANCE_SCHEMA = {
+    "year": pl.Int32,
+    "month": pl.Int32,
+    "day": pl.Int32,
+    "site_id": pl.Int64,
+    "threshold_method": pl.Utf8,
+    "los_calculated_threshold_used": pl.Float64,
+    "ov1_calculated_threshold_used": pl.Float64,
+    "los_lowest_disconnect_voltage": pl.Float64,
+    "ov1_lowest_disconnect_voltage": pl.Float64,
+    "los_lowest_disconnect_threshold_used": pl.Float64,
+    "ov1_lowest_disconnect_threshold_used": pl.Float64,
+    "los_calculated_responsible_count": pl.Int64,
+    "los_calculated_conformant_count": pl.Int64,
+    "ov1_calculated_responsible_count": pl.Int64,
+    "ov1_calculated_conformant_count": pl.Int64,
+    "overall_calculated_responsible_count": pl.Int64,
+    "overall_calculated_conformant_count": pl.Int64,
+    "calculated_disconnected_below_threshold_count": pl.Int64,
+    "calculated_disconnected_unknown_voltage_count": pl.Int64,
+    "los_disconnect_support_added_count": pl.Int64,
+    "ov1_disconnect_support_added_count": pl.Int64,
+    "los_disconnect_supported_responsible_count": pl.Int64,
+    "los_disconnect_supported_conformant_count": pl.Int64,
+    "ov1_disconnect_supported_responsible_count": pl.Int64,
+    "ov1_disconnect_supported_conformant_count": pl.Int64,
+    "overall_disconnect_supported_responsible_count": pl.Int64,
+    "overall_disconnect_supported_conformant_count": pl.Int64,
+    "disconnect_supported_disconnected_below_threshold_count": pl.Int64,
+    "disconnect_supported_disconnected_unknown_voltage_count": pl.Int64,
+    "los_lowest_disconnect_responsible_count": pl.Int64,
+    "los_lowest_disconnect_conformant_count": pl.Int64,
+    "ov1_lowest_disconnect_responsible_count": pl.Int64,
+    "ov1_lowest_disconnect_conformant_count": pl.Int64,
+    "overall_lowest_disconnect_responsible_count": pl.Int64,
+    "overall_lowest_disconnect_conformant_count": pl.Int64,
+    "lowest_disconnect_disconnected_below_threshold_count": pl.Int64,
+    "lowest_disconnect_disconnected_unknown_voltage_count": pl.Int64,
 }
 
 SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA = {
@@ -377,6 +414,99 @@ def build_site_conformance_table(
     return combined
 
 
+def build_site_daily_conformance_table(
+    phase_b_calculated,
+    phase_b_disconnect_supported,
+    phase_b_lowest_disconnect,
+):
+    """Return one row per local day for a site's three Phase B cases.
+
+    Thresholds are fixed across the site's days. Only the disconnect-supported
+    case adds support timestamps to both responsible and conformant counts.
+    """
+    calculated_detail = phase_b_calculated["site_conformance_timestamp_detail"]
+    # Preserve the site ID width inferred when mapping the site's circuits.
+    schema = {
+        **SITE_DAILY_CONFORMANCE_SCHEMA,
+        "site_id": calculated_detail.schema.get("site_id", pl.Int64),
+    }
+    if calculated_detail.is_empty():
+        return pl.DataFrame(schema=schema)
+
+    keys = ["event_day", "site_id"]
+
+    def daily_counts(detail, case):
+        counts = []
+        for scope in ("los", "ov1"):
+            support = pl.col(f"{scope}_disconnect_support_added")
+            if case == "disconnect_supported":
+                counts.append(
+                    support.sum().alias(f"{scope}_disconnect_support_added_count")
+                )
+            for metric in ("responsible", "conformant"):
+                flag = pl.col(f"{scope}_{metric}")
+                if case == "disconnect_supported":
+                    flag = flag.cast(pl.Int64) + support.cast(pl.Int64)
+                counts.append(
+                    flag.sum().cast(pl.Int64).alias(f"{scope}_{case}_{metric}_count")
+                )
+
+        return (
+            detail.group_by(keys)
+            .agg(
+                *counts,
+                pl.col("disconnected_below_threshold")
+                .sum()
+                .alias(f"{case}_disconnected_below_threshold_count"),
+                pl.col("disconnected_unknown_voltage")
+                .sum()
+                .alias(f"{case}_disconnected_unknown_voltage_count"),
+            )
+            .with_columns(
+                (
+                    pl.col(f"los_{case}_{metric}_count")
+                    + pl.col(f"ov1_{case}_{metric}_count")
+                ).alias(f"overall_{case}_{metric}_count")
+                for metric in ("responsible", "conformant")
+            )
+        )
+
+    daily_calculated = daily_counts(calculated_detail, "calculated")
+    daily_supported = daily_counts(
+        phase_b_disconnect_supported["site_conformance_timestamp_detail"],
+        "disconnect_supported",
+    )
+    daily_lowest = daily_counts(
+        phase_b_lowest_disconnect["site_conformance_timestamp_detail"],
+        "lowest_disconnect",
+    )
+    calculated = phase_b_calculated["site_conformance"].row(0, named=True)
+    lowest = phase_b_lowest_disconnect["site_conformance"].row(0, named=True)
+    return (
+        daily_calculated.join(daily_supported, on=keys, how="inner")
+        .join(daily_lowest, on=keys, how="inner")
+        .with_columns(
+            year=pl.col("event_day").dt.year(),
+            month=pl.col("event_day").dt.month(),
+            day=pl.col("event_day").dt.day(),
+            threshold_method=pl.lit(calculated["threshold_method"]),
+            los_calculated_threshold_used=pl.lit(calculated["los_threshold_used"]),
+            ov1_calculated_threshold_used=pl.lit(calculated["ov1_threshold_used"]),
+            los_lowest_disconnect_voltage=pl.lit(
+                calculated["los_lowest_disconnect_voltage"]
+            ),
+            ov1_lowest_disconnect_voltage=pl.lit(
+                calculated["ov1_lowest_disconnect_voltage"]
+            ),
+            los_lowest_disconnect_threshold_used=pl.lit(lowest["los_threshold_used"]),
+            ov1_lowest_disconnect_threshold_used=pl.lit(lowest["ov1_threshold_used"]),
+        )
+        .select(list(schema))
+        .cast(schema)
+        .sort(["site_id", "year", "month", "day"])
+    )
+
+
 def add_overall_conformance_category(site_conformance):
     """Classify sites without changing any Phase B pass flags."""
     high_variability = pl.any_horizontal(
@@ -581,6 +711,12 @@ def build_sola_conformance_exclusions(results):
 def write_sola_threshold_distribution_plots(phase_a, output_dir):
     if phase_a.is_empty():
         return
+    # EC2 daily reporting uses this module without needing a plotting backend.
+    from solar_analytics_workflow.plotting import (
+        plot_site_threshold_distribution,
+        plot_site_threshold_distribution_extremes,
+    )
+
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     for mechanism, voltage_column, prefix in (
