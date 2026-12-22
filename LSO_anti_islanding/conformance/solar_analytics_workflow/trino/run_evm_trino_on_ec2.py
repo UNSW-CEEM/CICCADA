@@ -45,6 +45,7 @@ from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
     SITE_RECONNECTION_SUMMARY_NAME,
     SITE_RECONNECTION_SUMMARY_SCHEMA,
+    add_disconnect_voltage_lists,
     add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
@@ -81,6 +82,11 @@ SITE_CONFORMANCE_SCHEMA = {
     "disconnect_supported_assessment_status": pl.Utf8,
     **CLUSTER_TYPE_SCHEMA,
     "overall_conformance_category": pl.Utf8,
+}
+SITE_VOLTAGE_EXPORT_SCHEMA = {
+    **SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA,
+    "all_los_disconnect_voltages": pl.Utf8,
+    "all_ov1_disconnect_voltages": pl.Utf8,
 }
 site_conformance_time_distribution_rows = []
 site_conformance_tod_distribution_rows = []
@@ -304,7 +310,7 @@ try:
         conformance_output_dir / "site_level_various_voltages.csv"
     )
     if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
-        pl.DataFrame(schema=SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA).write_csv(
+        pl.DataFrame(schema=SITE_VOLTAGE_EXPORT_SCHEMA).write_csv(
             site_level_various_voltages_path
         )
 
@@ -517,7 +523,10 @@ try:
             batch_site_thresholds.append(phase_a_result["site_thresholds"])
             if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
                 site_level_various_voltage_rows.append(
-                    phase_a_result["site_level_various_voltages"]
+                    add_disconnect_voltage_lists(
+                        phase_a_result["site_level_various_voltages"],
+                        phase_a_result["records"],
+                    )
                 )
 
             # run the three cases of phase b
@@ -1310,7 +1319,7 @@ try:
     if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         site_level_various_voltages = pl.read_csv(
             site_level_various_voltages_path,
-            schema_overrides=SITE_LEVEL_VARIOUS_VOLTAGES_SCHEMA,
+            schema_overrides=SITE_VOLTAGE_EXPORT_SCHEMA,
         )
         iceberg_exec("DROP TABLE IF EXISTS lso_ov_site_level_various_voltages")
         iceberg_exec("""
@@ -1333,7 +1342,9 @@ try:
                 ov1_cluster_type VARCHAR,
                 ov1_primary_cluster_count BIGINT,
                 ov1_outlier_voltages VARCHAR,
-                ov1_secondary_clusters VARCHAR
+                ov1_secondary_clusters VARCHAR,
+                all_los_disconnect_voltages VARCHAR,
+                all_ov1_disconnect_voltages VARCHAR
             )
             WITH (format = 'PARQUET')
         """)
