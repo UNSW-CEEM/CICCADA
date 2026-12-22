@@ -36,10 +36,7 @@ from solar_analytics_workflow.data_cleaning import (
     convertWToKw,
     deduplicateMeasurements,
 )
-from solar_analytics_workflow.plotting import (
-    plot_site_conformance_day,
-    plot_site_threshold_distribution,
-)
+from solar_analytics_workflow.plotting import plot_site_conformance_day
 from solar_analytics_workflow.preprocessing import STATE_TIMEZONES
 from solar_analytics_workflow.rated_capacity import add_s_rated_capacity
 from solar_analytics_workflow.reporting import (
@@ -55,6 +52,7 @@ from solar_analytics_workflow.reporting import (
     build_site_conformance_tod_distribution,
     build_site_reconnection_summary,
     write_site_reconnection_summary_csv,
+    write_sola_threshold_distribution_plots,
 )
 from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
@@ -112,72 +110,6 @@ LIMITED_COMPLETED_SITES_PATH = LIMITED_OUTPUT_DIR / "completed_sites.csv"
 # make sure it is updated
 ASSESSMENT_SUMMARY_PATH = TRINO_OUTPUT_DIR / "solA_conformance_trino_summary.csv"
 MAX_ASSESSED_SITES = 1500  # 1500
-
-
-def _threshold_stats(phase_a_records, mechanism, voltage_column):
-    """Return per-site Phase A threshold statistics for one mechanism."""
-    return (
-        phase_a_records.filter(
-            (pl.col("mechanism") == mechanism) & pl.col(voltage_column).is_not_null()
-        )
-        .group_by("site_id")
-        .agg(
-            [
-                pl.col(voltage_column).min().alias("min_v"),
-                pl.col(voltage_column).median().alias("median_v"),
-                pl.col(voltage_column).max().alias("max_v"),
-                pl.col(voltage_column).std().alias("std_v"),
-                pl.len().alias("n_events"),
-            ]
-        )
-    )
-
-
-def _generate_threshold_distribution_plots(phase_a_record_frames):
-    """Generate one cohort-level threshold distribution plot per mechanism."""
-    if not phase_a_record_frames:
-        print("No Phase A events; skipping threshold-distribution plots.")
-        return
-
-    phase_a_records = pl.concat(phase_a_record_frames, how="vertical")
-    plot_specs = (
-        (
-            "LOS",
-            "v10m_disc",
-            "LOS Thresholds Across Limited Trino Sites — "
-            "Min / Median / Max (Std on right)",
-            "los_threshold_distribution.png",
-        ),
-        (
-            "OV1",
-            "vinst_disc",
-            "OV1 Thresholds Across Limited Trino Sites — "
-            "Min / Median / Max (Std on right)",
-            "ov1_threshold_distribution.png",
-        ),
-    )
-    for mechanism, voltage_column, title, filename in plot_specs:
-        stats = _threshold_stats(
-            phase_a_records,
-            mechanism,
-            voltage_column,
-        )
-        if stats.is_empty():
-            print(
-                f"No {mechanism} Phase A events; skipping {filename}.",
-                flush=True,
-            )
-            continue
-        plot_site_threshold_distribution(
-            stats,
-            title=title,
-            save_path=LIMITED_THRESHOLD_PLOT_DIR / filename,
-        )
-        print(
-            f"Saved {mechanism} threshold-distribution plot to "
-            f"{LIMITED_THRESHOLD_PLOT_DIR / filename}",
-            flush=True,
-        )
 
 
 def _iter_site_timeseries_batches(engine, selected_sites, circuit_data):
@@ -691,11 +623,7 @@ with local_trino_engine(
                 GENERATE_SITE_PLOTS
                 and conformance["overall_disconnect_supported_pass"] is not None
             ):
-                plot_folder = (
-                    "conformant"
-                    if conformance["overall_disconnect_supported_pass"] is True
-                    else "non_conformant"
-                )
+                overall_category = conformance["overall_conformance_category"]
                 for day_info in prepared_site_days:
                     evaluated_day = evaluate_conformance_for_day(
                         day_info["signal_frame"],
@@ -722,15 +650,15 @@ with local_trino_engine(
                         ov1_lowest_disconnect_voltage=conformance[
                             "ov1_lowest_disconnect_threshold_used"
                         ],
-                        overall_pass=conformance["overall_disconnect_supported_pass"],
+                        overall_category=overall_category,
                         plot_no_responsible_timestamp_days=(
                             PLOT_NO_RESPONSIBLE_TIMESTAMP_DAYS
                         ),
                         save_path=(
                             LIMITED_SITE_PLOT_DIR
-                            / plot_folder
+                            / overall_category
                             / f"Site_{site['site_id']}_Day_"
-                            f"{day_info['analysis_date']}_{plot_folder}.png"
+                            f"{day_info['analysis_date']}_{overall_category}.png"
                         ),
                     )
 
@@ -912,7 +840,11 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         LIMITED_OUTPUT_DIR / "site_level_various_voltages.csv"
     )
 
-_generate_threshold_distribution_plots(phase_a_record_frames)
+if phase_a_record_frames:
+    write_sola_threshold_distribution_plots(
+        pl.concat(phase_a_record_frames, how="vertical"),
+        LIMITED_THRESHOLD_PLOT_DIR,
+    )
 
 print(f"Selected cohort: {selected_cohort_size}")
 print(f"Previously completed sites skipped: {completed_selected_sites}")
