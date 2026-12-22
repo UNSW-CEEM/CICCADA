@@ -42,15 +42,17 @@ from solar_analytics_workflow.plotting import (
 from solar_analytics_workflow.preprocessing import STATE_TIMEZONES
 from solar_analytics_workflow.rated_capacity import add_s_rated_capacity
 from solar_analytics_workflow.reporting import (
-    SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
-)
-from solar_analytics_workflow.reporting import (
+    CLUSTER_TYPE_SCHEMA,
     SITE_CONFORMANCE_TIME_DISTRIBUTION_SCHEMA,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_NAME,
     SITE_CONFORMANCE_TOD_DISTRIBUTION_SCHEMA,
+    add_overall_conformance_category,
     build_method_conformance_final_table,
     build_site_conformance_table,
     build_site_conformance_tod_distribution,
+)
+from solar_analytics_workflow.reporting import (
+    SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
 )
 from solar_analytics_workflow.site_day_filtering import (
     summarize_solar_analytics_day_eligibility,
@@ -85,6 +87,8 @@ CLEANED_DATA_SCHEMA = {
 SITE_CONFORMANCE_SCHEMA = {
     **REPORTING_SITE_CONFORMANCE_SCHEMA,
     "disconnect_supported_assessment_status": pl.Utf8,
+    **CLUSTER_TYPE_SCHEMA,
+    "overall_conformance_category": pl.Utf8,
 }
 
 LIMITED_OUTPUT_DIR = TRINO_LIMITED_OUTPUT_DIR
@@ -102,29 +106,6 @@ LIMITED_COMPLETED_SITES_PATH = LIMITED_OUTPUT_DIR / "completed_sites.csv"
 # make sure it is updated
 ASSESSMENT_SUMMARY_PATH = TRINO_OUTPUT_DIR / "solA_conformance_trino_summary.csv"
 MAX_ASSESSED_SITES = 1500  # 1500
-
-
-def _site_conformance_report_row(site_result):
-    """Build the limited tier-based conformance row for one completed site."""
-    site_conformance = site_result["site_conformance"]
-    if site_conformance.is_empty():
-        return None
-    if site_conformance.height != 1:
-        raise ValueError("Expected exactly one primary Phase B result per site.")
-
-    conformance = site_conformance.to_dicts()[0]
-    overall_pass = conformance["overall_disconnect_supported_pass"]
-    if overall_pass is None:
-        assessment_status = "unassessed"
-    elif overall_pass:
-        assessment_status = "conformant"
-    else:
-        assessment_status = "non-conformant"
-
-    return {
-        **conformance,
-        "disconnect_supported_assessment_status": assessment_status,
-    }
 
 
 def _threshold_stats(phase_a_records, mechanism, voltage_column):
@@ -639,21 +620,39 @@ with local_trino_engine(
                 phase_b_disconnect_supported,
                 phase_b_lowest_disconnect,
             )
-            site_result = {
-                "site_conformance": site_conformance_frame,
-            }
+            site_conformance_frame = add_overall_conformance_category(
+                site_conformance_frame
+            )
+            # Keep the Trino assessment status tied to the original Phase B pass flag.
+            overall_pass = site_conformance_frame[
+                "overall_disconnect_supported_pass"
+            ].item()
+            if overall_pass is None:
+                assessment_status = "unassessed"
+            elif overall_pass:
+                assessment_status = "conformant"
+            else:
+                assessment_status = "non-conformant"
+            site_conformance_frame = site_conformance_frame.with_columns(
+                pl.lit(assessment_status).alias(
+                    "disconnect_supported_assessment_status"
+                )
+            ).select(list(SITE_CONFORMANCE_SCHEMA))
 
             tod_distribution = build_site_conformance_tod_distribution(
                 phase_b_disconnect_supported["site_conformance_timestamp_detail"]
             )
             site_conformance_tod_distribution_rows.append(tod_distribution)
 
-            conformance = site_conformance_frame.to_dicts()[0]
+            conformance = site_conformance_frame.row(0, named=True)
+            supported_pct = conformance["overall_disconnect_supported_conformance_pct"]
+            pct_label = f"{supported_pct:.1f}%" if supported_pct is not None else "N/A"
             print(
                 f"[{completed_phase_sites + 1}/{selected_sites.height}] "
                 f"Completed conformance for site {site['site_id']}: "
-                f"{conformance['overall_disconnect_supported_conformance_pct']:.1f}% "
-                f"conformant, pass={conformance['overall_disconnect_supported_pass']}",
+                f"disconnect-supported={pct_label}, "
+                f"pass={conformance['overall_disconnect_supported_pass']}, "
+                f"category={conformance['overall_conformance_category']}",
                 flush=True,
             )
             if (
@@ -703,9 +702,7 @@ with local_trino_engine(
                         ),
                     )
 
-            conformance_row = _site_conformance_report_row(site_result)
-            if conformance_row is not None:
-                site_conformance_rows.append(conformance_row)
+            site_conformance_rows.append(conformance)
 
             calculated_distribution = phase_b_calculated["site_conformance"].select(
                 [
@@ -805,10 +802,7 @@ with local_trino_engine(
                 phase_a_record_frames.append(phase_a_records)
 
             with LIMITED_SUMMARY_PATH.open("ab") as output_file:
-                pl.DataFrame(
-                    [conformance_row],
-                    schema=SITE_CONFORMANCE_SCHEMA,
-                ).write_csv(output_file, include_header=False)
+                site_conformance_frame.write_csv(output_file, include_header=False)
             with LIMITED_TIME_DISTRIBUTION_PATH.open("ab") as output_file:
                 pl.concat(
                     [
@@ -842,7 +836,6 @@ with local_trino_engine(
                 ).write_csv(output_file, include_header=False)
 
             completed_phase_sites += 1
-            del site_result
             del site_timeseries_data
 
 site_conformance = pl.DataFrame(
