@@ -214,60 +214,32 @@ def plot_site_conformance_day(
 
     for axis in plot_power_axes:
         axis.set_facecolor("white")
-        if disconnected_below_threshold_mask is not None and bool(
-            np.any(disconnected_below_threshold_mask)
-        ):
-            axis.fill_between(
-                x,
-                0,
-                1,
-                where=disconnected_below_threshold_mask,
-                transform=axis.get_xaxis_transform(),
-                color="#9ca3af",
-                alpha=0.22,
-                zorder=0,
-                linewidth=0,
-            )
-        if disconnected_missing_voltage_mask is not None and bool(
-            np.any(disconnected_missing_voltage_mask)
-        ):
-            axis.fill_between(
-                x,
-                0,
-                1,
-                where=disconnected_missing_voltage_mask,
-                transform=axis.get_xaxis_transform(),
-                color=PLOT_COLORS["shade_missing_voltage"],
-                alpha=0.22,
-                zorder=0,
-                linewidth=0,
-            )
-        if base_responsible_mask is not None and bool(np.any(base_responsible_mask)):
-            axis.fill_between(
-                x,
-                0,
-                1,
-                where=base_responsible_mask,
-                transform=axis.get_xaxis_transform(),
-                color=PLOT_COLORS["shade"],
-                alpha=0.18,
-                zorder=0,
-                linewidth=0,
-            )
-        if additional_responsible_mask is not None and bool(
-            np.any(additional_responsible_mask)
-        ):
-            axis.fill_between(
-                x,
-                0,
-                1,
-                where=additional_responsible_mask,
-                transform=axis.get_xaxis_transform(),
-                color=PLOT_COLORS["shade_extra"],
-                alpha=0.18,
-                zorder=0,
-                linewidth=0,
-            )
+
+    # Each SolA timestamp ends a five-minute interval. Merge adjacent intervals
+    # of the same category without shading gaps in the measurements.
+    interval = dt.timedelta(minutes=5)
+    for mask, color, alpha in (
+        (disconnected_below_threshold_mask, "#9ca3af", 0.22),
+        (disconnected_missing_voltage_mask, PLOT_COLORS["shade_missing_voltage"], 0.22),
+        (base_responsible_mask, PLOT_COLORS["shade"], 0.18),
+        (additional_responsible_mask, PLOT_COLORS["shade_extra"], 0.18),
+    ):
+        if mask is None:
+            continue
+        spans = []
+        for index in np.flatnonzero(mask):
+            end = x[index]
+            start = end - interval
+            if spans and start == spans[-1][1]:
+                spans[-1] = (spans[-1][0], end)
+            else:
+                spans.append((start, end))
+
+        for start, end in spans:
+            for axis in plot_power_axes:
+                axis.axvspan(
+                    start, end, color=color, alpha=alpha, zorder=0, linewidth=0
+                )
 
     if is_single_phase:
         ax_main.plot(
