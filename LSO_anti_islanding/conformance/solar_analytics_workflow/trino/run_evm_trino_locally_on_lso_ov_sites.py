@@ -53,7 +53,6 @@ from solar_analytics_workflow.reporting import (
     build_site_conformance_tod_distribution,
     build_site_reconnection_summary,
     write_site_reconnection_summary_csv,
-    write_sola_threshold_distribution_plots,
 )
 from solar_analytics_workflow.reporting import (
     SITE_CONFORMANCE_SCHEMA as REPORTING_SITE_CONFORMANCE_SCHEMA,
@@ -102,7 +101,6 @@ SITE_VOLTAGE_EXPORT_SCHEMA = {
 
 LIMITED_OUTPUT_DIR = TRINO_LIMITED_OUTPUT_DIR
 LIMITED_SITE_PLOT_DIR = LIMITED_OUTPUT_DIR / "overall_site_plots"
-LIMITED_THRESHOLD_PLOT_DIR = LIMITED_OUTPUT_DIR / "threshold_distribution_plots"
 LIMITED_SUMMARY_PATH = LIMITED_OUTPUT_DIR / "site_conformance.csv"
 LIMITED_TIME_DISTRIBUTION_PATH = (
     LIMITED_OUTPUT_DIR / "site_conformance_time_distribution.csv"
@@ -325,7 +323,6 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
 build_method_conformance_final_table(site_conformance).write_csv(
     LIMITED_OUTPUT_DIR / "site_conformance_final_table.csv",
 )
-phase_a_record_frames = []
 assessed_site_ids = (
     pl.read_csv(
         ASSESSMENT_SUMMARY_PATH,
@@ -763,10 +760,6 @@ with local_trino_engine(
                 ]
             )
 
-            phase_a_records = phase_a_result["records"]
-            if not phase_a_records.is_empty():
-                phase_a_record_frames.append(phase_a_records)
-
             with LIMITED_SUMMARY_PATH.open("ab") as output_file:
                 site_conformance_frame.write_csv(output_file, include_header=False)
             with LIMITED_TIME_DISTRIBUTION_PATH.open("ab") as output_file:
@@ -838,12 +831,6 @@ if SAVE_SITE_LEVEL_VARIOUS_VOLTAGES:
         else pl.DataFrame(schema=SITE_VOLTAGE_EXPORT_SCHEMA)
     )
     site_level_various_voltages.write_csv(site_level_various_voltages_path)
-
-if phase_a_record_frames:
-    write_sola_threshold_distribution_plots(
-        pl.concat(phase_a_record_frames, how="vertical"),
-        LIMITED_THRESHOLD_PLOT_DIR,
-    )
 
 print(f"Selected cohort: {selected_cohort_size}")
 print(f"Previously completed sites skipped: {completed_selected_sites}")

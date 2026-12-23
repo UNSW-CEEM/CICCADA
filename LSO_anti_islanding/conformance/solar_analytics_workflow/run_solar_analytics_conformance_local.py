@@ -50,7 +50,6 @@ from solar_analytics_workflow.reporting import (
     build_sola_conformance_exclusions,
     build_sola_site_conformance,
     write_site_reconnection_summary_csv,
-    write_sola_threshold_distribution_plots,
 )
 from solar_analytics_workflow.site_day_filtering import (
     summarize_solar_analytics_day_eligibility,
@@ -476,10 +475,6 @@ site_conformance_final_table.write_csv(
     CONFORMANCE_OUTPUT_DIR / SITE_CONFORMANCE_FINAL_TABLE_NAME,
 )
 conformance_exclusions.write_csv(CONFORMANCE_OUTPUT_DIR / CONFORMANCE_EXCLUSIONS_NAME)
-write_sola_threshold_distribution_plots(
-    results["phase_a_trip_attribution"],
-    CONFORMANCE_OUTPUT_DIR / "threshold_distribution_plots",
-)
 
 print(f"Saved Solar Analytics outputs to {CONFORMANCE_OUTPUT_DIR}")
 for reason, site_ids in skipped_sites.items():
