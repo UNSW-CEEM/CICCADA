@@ -337,25 +337,43 @@ def _is_empty_result(error: Exception) -> bool:
     return type(error).__name__ == "EmptyDataFrame"
 
 
+POINTS_PER_QUERY = 200
+"""Grid points per Athena query. All 2,370 fleet points in one query (a SQL
+text of about 150 KB, one OR clause per point) failed with an Athena internal
+error (INTERNAL_ERROR_QUERY_ENGINE), so each partition is pulled in batches."""
+
+
+def point_batches(points, points_per_query: int = POINTS_PER_QUERY) -> list[list]:
+    """The points sorted by latitude, then longitude, in batches."""
+    ordered = sorted(points)
+    return [
+        ordered[start : start + points_per_query]
+        for start in range(0, len(ordered), points_per_query)
+    ]
+
+
 def pull_bom(
     months,
     points,
     allow_athena: bool = False,
     chunk_rows: int = 2_000_000,
     stop_on_empty: bool = True,
+    points_per_query: int = POINTS_PER_QUERY,
 ) -> pandas.DataFrame:
     """
     Pull bom_nci.solar for the grid points and the UTC partitions the AEST
-    months touch, one query per partition, into the cache. Returns a table of
-    what was done per partition. Costs Athena money: refuses unless
-    allow_athena=True (when anything is missing). Read-only: one SELECT per
-    partition.
+    months touch into the cache: per partition, one query per batch of
+    `points_per_query` points. Returns a table of what was done per query.
+    Costs Athena money: refuses unless allow_athena=True (when anything is
+    missing). Read-only: SELECTs only.
 
-    A query that returns no rows is recorded (so that partition is not queried
-    again for those points). If no BoM rows have been cached yet by any query,
-    an empty result may mean the query itself is wrong, so the pull stops
-    there (stop_on_empty=True) instead of paying for every other partition.
-    Pull one month known to have data first (notebook 05, section 2c).
+    Each batch is saved and recorded as soon as its query finishes, so a pull
+    that stops resumes with the batches not done yet.
+
+    A query that returns no rows is recorded (so those points are not queried
+    again for that partition). If no BoM rows have been cached yet by any
+    query, an empty result may mean the query itself is wrong, so the pull
+    stops there (stop_on_empty=True) instead of paying for the others.
     """
     import pyarrow
     import pyarrow.parquet
@@ -371,58 +389,64 @@ def pull_bom(
         )
     done = []
     for year, month_number, missing in plan:
+        label = f"{year}-{month_number:02d}"
         if not missing:
             done.append(
-                {
-                    "partition_utc": f"{year}-{month_number:02d}",
-                    "pulled_points": 0,
-                    "rows": 0,
-                }
+                {"partition_utc": label, "batch": None, "pulled_points": 0, "rows": 0}
             )
             continue
         folder = cache_directory(year, month_number)
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"part_{uuid.uuid4().hex}.parquet"
-        partial = target.with_suffix(".partial")
-        writer, rows = None, 0
-        try:
-            for raw in estimate.unload_chunks(
-                bom_sql(year, month_number, missing),
-                BOM_DATABASE,
-                f"vv_vw_joint_bom/{year}-{month_number:02d}",
-                chunk_rows,
-            ):
-                table = pyarrow.Table.from_pandas(
-                    _to_bom_frame(raw), preserve_index=False
-                )
-                if writer is None:
-                    writer = pyarrow.parquet.ParquetWriter(partial, table.schema)
-                writer.write_table(table)
-                rows += table.num_rows
-        except Exception as error:
-            if not _is_empty_result(error):
-                raise
-        finally:
+        batches = point_batches(missing, points_per_query)
+        for number, batch in enumerate(batches, start=1):
+            target = folder / f"part_{uuid.uuid4().hex}.parquet"
+            partial = target.with_suffix(".partial")
+            writer, rows = None, 0
+            try:
+                for raw in estimate.unload_chunks(
+                    bom_sql(year, month_number, batch),
+                    BOM_DATABASE,
+                    f"vv_vw_joint_bom/{label}",
+                    chunk_rows,
+                ):
+                    table = pyarrow.Table.from_pandas(
+                        _to_bom_frame(raw), preserve_index=False
+                    )
+                    if writer is None:
+                        writer = pyarrow.parquet.ParquetWriter(partial, table.schema)
+                    writer.write_table(table)
+                    rows += table.num_rows
+            except Exception as error:
+                if not _is_empty_result(error):
+                    if writer is not None:
+                        writer.close()
+                        partial.unlink(missing_ok=True)
+                    raise
             if writer is not None:
                 writer.close()
-        if writer is not None:
-            partial.rename(target)
-        _record_pull(folder, target.stem.removeprefix("part_"), missing)
-        done.append(
-            {
-                "partition_utc": f"{year}-{month_number:02d}",
-                "pulled_points": len(missing),
-                "rows": rows,
-            }
-        )
-        if rows == 0 and stop_on_empty and not any_rows_cached():
-            raise RuntimeError(
-                f"The query for UTC {year}-{month_number:02d} returned no rows and no "
-                "BoM rows are cached from any earlier query, so the query itself may "
-                "be wrong. Stopped before paying for the other partitions. Pull one "
-                "month known to have data first (e.g. pull_bom(['2025-01'], ...)). "
-                "This empty partition is recorded and will not be queried again."
+                partial.rename(target)
+            _record_pull(folder, target.stem.removeprefix("part_"), batch)
+            print(
+                f"BoM UTC {label}: batch {number} of {len(batches)}, "
+                f"{len(batch)} points, {rows:,} rows",
+                flush=True,
             )
+            done.append(
+                {
+                    "partition_utc": label,
+                    "batch": number,
+                    "pulled_points": len(batch),
+                    "rows": rows,
+                }
+            )
+            if rows == 0 and stop_on_empty and not any_rows_cached():
+                raise RuntimeError(
+                    f"The query for UTC {label} returned no rows and no BoM rows are "
+                    "cached from any earlier query, so the query itself may be wrong. "
+                    "Stopped before paying for the others. Pull one month known to "
+                    "have data first (e.g. pull_bom(['2025-01'], ...)). This empty "
+                    "batch is recorded and will not be queried again."
+                )
     return pandas.DataFrame(done)
 
 

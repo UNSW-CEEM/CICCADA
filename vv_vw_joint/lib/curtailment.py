@@ -247,7 +247,7 @@ def energy_balance(site_table: pandas.DataFrame) -> pandas.DataFrame:
         "joint_loss": "joint loss (A - E): curtailment required by the two modes",
         "binding_limit_volt_var_loss": "  of which Volt-VAr (binding limit)",
         "binding_limit_volt_watt_loss": "  of which Volt-Watt (binding limit)",
-        "over_curtailment": "over-curtailment (P below E), unflagged intervals",
+        "over_curtailment": "over-curtailment (P below E), unflagged intervals; includes estimate error",
         "over_curtailment_low_power_flagged": "over-curtailment in trip / off / ramp intervals",
         "should_have_curtailed_but_did_not": "should have curtailed but did not (P above E)",
         "measured_above_available": "measured above available (estimate too low)",

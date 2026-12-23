@@ -74,21 +74,22 @@ def requirement_voltage(
     """
     Voltage the requirement is evaluated at.
 
-    Default: the measured voltage. With settings.apply_terminal_voltage_rise
-    (AS/NZS 4777.1:2024 Cl. 3.3.3 sensitivity), the voltage at the inverter
-    terminals is estimated as
-        measured V + rise fraction x nominal V x (apparent power / rating),
-    i.e. the 2% design limit at rated current, scaled with the current.
+    The measured voltage, or the estimated voltage at the inverter terminals
+    (settings.voltage_offset):
+      "scaled_with_current": measured V + voltage_offset_at_full_output x
+                             (apparent power / rating), the AS/NZS 4777.1:2024
+                             Cl. 3.3.3 form (rise proportional to the current);
+      "constant":            measured V + voltage_offset_constant.
+    joint_state.assess_intervals applies it once, before every test.
     """
     voltage = _as_array(voltage)
-    if not settings.apply_terminal_voltage_rise:
-        return voltage
-    apparent_power = numpy.hypot(_as_array(active_power), _as_array(reactive_power))
-    loading = numpy.clip(apparent_power / _as_array(rating), 0.0, None)
-    return (
-        voltage
-        + settings.terminal_voltage_rise_fraction * settings.nominal_voltage * loading
-    )
+    if settings.voltage_offset == "constant":
+        return voltage + settings.voltage_offset_constant
+    if settings.voltage_offset == "scaled_with_current":
+        apparent_power = numpy.hypot(_as_array(active_power), _as_array(reactive_power))
+        loading = numpy.clip(apparent_power / _as_array(rating), 0.0, None)
+        return voltage + settings.voltage_offset_at_full_output * loading
+    return voltage
 
 
 def volt_var_curve(voltage, rating):

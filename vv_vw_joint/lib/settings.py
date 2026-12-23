@@ -68,6 +68,18 @@ VOLT_VAR_BAND_POWER_OPTIONS = ("measured", "expected")
 #: Volt-VAr zone A rule (see shared.as4777_curves.vvar_zone).
 VOLT_VAR_ZONE_RULES = ("band", "voltage")
 
+#: Voltage at the inverter terminals, used for every test and limit (both
+#: modes' conformance, the requirement and curtailment); the meter reads the
+#: switchboard, lower while exporting (cable voltage rise).
+#:   "none":                the measured voltage (default).
+#:   "scaled_with_current": measured V + voltage_offset_at_full_output x (S / rating),
+#:                          the AS/NZS 4777.1:2024 Cl. 3.3.3 form (rise grows with
+#:                          the current; the design limit is 2% of 230 V = 4.6 V at
+#:                          rated current).
+#:   "constant":            measured V + voltage_offset_constant, every interval.
+VOLTAGE_OFFSET_OPTIONS = ("none", "scaled_with_current", "constant")
+_MAXIMUM_VOLTAGE_OFFSET = 15.0
+
 _MAXIMUM_TOLERANCE = 0.2
 
 
@@ -82,10 +94,12 @@ class JointSettings:
     rating_basis: str = "ac_capacity_kw"
     circle_reactive_power: str = "measured"
     exclude_export_limited_sites: str = "both"
-    # AS/NZS 4777.1:2024 Cl. 3.3.3 sensitivity: voltage at the inverter
-    # terminals = measured V + fraction x nominal V x (S / rating). Off by default.
-    apply_terminal_voltage_rise: bool = False
-    terminal_voltage_rise_fraction: float = 0.02
+    # Voltage at the inverter terminals (VOLTAGE_OFFSET_OPTIONS). Off by default.
+    voltage_offset: str = "none"
+    voltage_offset_at_full_output: float = (
+        4.6  # V at S = rating ("scaled_with_current")
+    )
+    voltage_offset_constant: float = 0.0  # V ("constant")
     volt_var_zone_rule: str = "band"
     volt_var_band_power: str = "measured"
     interval_minutes: int = 5
@@ -118,14 +132,22 @@ class JointSettings:
             "exclude_export_limited_sites": EXPORT_LIMIT_EXCLUSION_OPTIONS,
             "volt_var_zone_rule": VOLT_VAR_ZONE_RULES,
             "volt_var_band_power": VOLT_VAR_BAND_POWER_OPTIONS,
+            "voltage_offset": VOLTAGE_OFFSET_OPTIONS,
         }
         for name, allowed in checks.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(
                     f"{name} must be one of {allowed}, got {getattr(self, name)!r}"
                 )
-        if not 0.0 <= self.terminal_voltage_rise_fraction <= 0.1:
-            raise ValueError("terminal_voltage_rise_fraction must be in [0, 0.1]")
+        for name in ("voltage_offset_at_full_output", "voltage_offset_constant"):
+            if (
+                not -_MAXIMUM_VOLTAGE_OFFSET
+                <= getattr(self, name)
+                <= _MAXIMUM_VOLTAGE_OFFSET
+            ):
+                raise ValueError(
+                    f"{name} must be within +-{_MAXIMUM_VOLTAGE_OFFSET} V, got {getattr(self, name)}"
+                )
         if self.interval_minutes <= 0:
             raise ValueError("interval_minutes must be positive")
         return self

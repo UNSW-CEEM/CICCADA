@@ -22,7 +22,7 @@ gap of at most 10 minutes) is the sensitivity. Intervals without BoM data
 Filters (EstimateFilters; decided 21 Dec 2026, see the project note
 "pvlib_estimate_filters_rationale"). The headline keeps the counterparts of
 three Stage 1 rules, the ones about the site, the sun and the sky:
-    1.  site quality gate: MAPE < 50% (Hossein's threshold), computed on the
+    1.  site quality gate: MAPE < 50% (Milestone #3 threshold), computed on the
         month's intervals where nothing limits P and measured P >= 20% of the
         rating (his MAPE population);
     3a. clear-sky estimate (pvlib clear sky, the site's fitted orientation and
@@ -68,7 +68,7 @@ UNCONSTRAINED_MAXIMUM_RATING_SHARE = 0.8
 class EstimateFilters:
     """Which intervals and sites get a pvlib estimate (None = filter off)."""
 
-    # 1. site quality gate (Hossein: MAPE < 50% on held-out days)
+    # 1. site quality gate (Milestone #3: MAPE < 50% on held-out days)
     site_mape_maximum: float | None = 50.0
     mape_minimum_measured_share: float = 0.20  # his MAPE population: actual_norm > 0.2
     mape_minimum_intervals: int = 100  # (ours) fewer: the site is not gated in
@@ -291,7 +291,7 @@ def site_quality_gate(
     Filter 1, per site: MAPE (%) of the estimate against measured P on the
     month's intervals where nothing limits P (unconstrained), that pass the
     sun and sky filters (3a, 3b) and where measured P >= the MAPE share of the
-    rating (Hossein's population). A site passes when its MAPE is below the
+    rating (Milestone #3 population). A site passes when its MAPE is below the
     maximum, it has enough such intervals, and it carries none of the
     excluded fit flags.
     """

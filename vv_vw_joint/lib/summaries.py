@@ -20,10 +20,10 @@ Volt-Watt (two-metric glossary, 5 Dec 2026):
         not assessable below 10 intervals with the estimate above the ceiling.
         Needs the estimate, so it is "not assessable" before phase 3.
 
-Volt-Watt, Milestone #3 GHI table rule (COMPARISON ONLY, Hossein's
+Volt-Watt, Milestone #3 GHI table rule (COMPARISON ONLY, the Milestone #3
 conformance_voltwattghi): failures / (intervals above 253 V with the estimate
 above the limit or missing), limit = curve at the measured voltage + 4%;
-conformant if <= 10%; no minimum (as Hossein). volt_watt_interval_cells puts
+conformant if <= 10%; no minimum (as Milestone #3). volt_watt_interval_cells puts
 it next to the headline with the interval cells A1-B3.
 
 Site-day groups for the explorer (notebook 03):
@@ -236,7 +236,7 @@ def volt_watt_metrics(counts: pandas.DataFrame) -> pandas.DataFrame:
         rate.fillna(1.0), required_assessable
     )
 
-    # Milestone #3 GHI table rule (comparison only; no minimum, as Hossein).
+    # Milestone #3 GHI table rule (comparison only; no minimum, as Milestone #3).
     if "n_volt_watt_milestone3_failure" in counts.columns:
         counted = (
             counts["n_volt_watt_milestone3_pass"]
@@ -249,7 +249,7 @@ def volt_watt_metrics(counts: pandas.DataFrame) -> pandas.DataFrame:
         )
 
     # Required response rate, Milestone #3 tolerances: our counting rule on
-    # Hossein's limit (curve at the measured voltage + 4%, from 253 V).
+    # the Milestone #3 limit (curve at the measured voltage + 4%, from 253 V).
     prefix = "n_volt_watt_milestone3_cell_"
     if f"{prefix}A1" in counts.columns:
         failures_m3 = (
@@ -335,7 +335,7 @@ def pool_site_results(
     site_table: pandas.DataFrame, by=("site_id",)
 ) -> pandas.DataFrame:
     """
-    One row per site over several months, as Hossein combined periods
+    One row per site over several months, as Milestone #3 combined periods
     (V-Var-Conf-impact.ipynb: per site, the sum of failures over the sum of
     the counted intervals, then the 10% rule once). Every count is added up
     and every metric recomputed from the totals with the same rules and
@@ -484,7 +484,7 @@ def fleet_summary(site_table: pandas.DataFrame) -> pandas.DataFrame:
         ),
         (
             "Volt-Watt",
-            "Milestone #3 GHI table (comparison; Hossein's rule)",
+            "Milestone #3 GHI table (comparison; Milestone #3 rule)",
             "volt_watt_milestone3_verdict",
         ),
     ]
@@ -561,7 +561,7 @@ def volt_watt_interval_cells(site_table: pandas.DataFrame) -> dict:
     intervals), "rates": the pooled failure share of each metric and the
     cells it counts}. Rates:
       required response rate (headline)      (A1 + A3) / (A1 + A3 + B1)
-      Hossein's counting on our ceiling      (A1 + A3) / (A1 + A3 + B1 + B3)
+      our ceiling, Milestone #3 counting      (A1 + A3) / (A1 + A3 + B1 + B3)
       Milestone #3 GHI table (his ceiling)   failures / (pass + failures), his own
                                              cells (V > 253 V, curve + 4%)
     """
@@ -585,7 +585,7 @@ def volt_watt_interval_cells(site_table: pandas.DataFrame) -> dict:
             "cells counted": "A1, A3 (failures); B1 (passes)",
         },
         {
-            "metric": "Hossein's counting on our ceiling (B3 counted as passes)",
+            "metric": "our ceiling with the Milestone #3 counting (B3 counted as passes)",
             "failures": failures,
             "counted": failures + count["B1"] + count["B3"],
             "cells counted": "A1, A3 (failures); B1, B3 (passes)",

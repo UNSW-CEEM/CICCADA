@@ -299,7 +299,9 @@ def day_curtailment(assessed_day: pandas.DataFrame, settings) -> pandas.DataFram
         "  set by Volt-Watt, binding limit (kWh)": site["binding_limit_volt_watt_loss"],
         "Volt-VAr alone (kWh)": site["volt_var_alone_loss"],
         "Volt-Watt alone (kWh)": site["volt_watt_alone_loss"],
-        "over-curtailment, P below expected (kWh)": site["over_curtailment"],
+        "over-curtailment, P below expected (kWh; includes estimate error)": site[
+            "over_curtailment"
+        ],
         "should have curtailed, P above expected (kWh)": site[
             "should_have_curtailed_but_did_not"
         ],
@@ -523,13 +525,88 @@ def _summary_value(row, column, kind):
     return value
 
 
+def available_months(
+    settings,
+    sample=None,
+    estimate_source: str | None = None,
+    run_label: str | None = None,
+    first: str = "2020-01",
+    last: str = "2030-12",
+) -> list[str]:
+    """The months with a saved run (site-day table) for these choices."""
+    from vv_vw_joint.lib import pipeline
+
+    months = [str(period) for period in pandas.period_range(first, last, freq="M")]
+    return [
+        month
+        for month in months
+        if pipeline.table_paths(month, settings, sample, estimate_source, run_label)[
+            "site_days"
+        ].exists()
+    ]
+
+
+def months_from(choice, settings, sample=None, estimate_source=None, run_label=None):
+    """MONTHS in notebook 03: "all", one month ("2024-01"), or a list of months."""
+    if choice == "all":
+        months = available_months(settings, sample, estimate_source, run_label)
+        if not months:
+            raise FileNotFoundError("No saved runs for these choices.")
+        return months
+    return [choice] if isinstance(choice, str) else list(choice)
+
+
+def read_site_days(
+    months, settings, sample=None, estimate_source=None, run_label=None
+) -> pandas.DataFrame:
+    """
+    The saved site-day tables of several months, stacked, with compact column
+    types (smaller integers, float32, text as categories) to save memory.
+    """
+    from vv_vw_joint.lib import pipeline
+
+    frames = []
+    for month in months:
+        table = pipeline.read_month(
+            month,
+            settings,
+            sample,
+            estimate_source=estimate_source,
+            run_label=run_label,
+        )["site_days"]
+        frames.append(_compact(table.assign(month=month)))
+    stacked = pandas.concat(frames, ignore_index=True)
+    for column in stacked.select_dtypes("object").columns:
+        if column != "day":
+            stacked[column] = stacked[column].astype("category")
+    return stacked
+
+
+def _compact(table: pandas.DataFrame) -> pandas.DataFrame:
+    """Smaller number types (counts fit in 32 bits or less; energies in float32)."""
+    for column in table.select_dtypes("integer").columns:
+        if column != "site_id":
+            table[column] = pandas.to_numeric(table[column], downcast="integer")
+    for column in table.select_dtypes("float").columns:
+        table[column] = table[column].astype("float32")
+    for column in table.select_dtypes("object").columns:
+        if column != "day":
+            table[column] = table[column].astype("category")
+    return table
+
+
 def site_summary(
-    month_row, assessed_day: pandas.DataFrame, month: str
+    month_row,
+    assessed_day: pandas.DataFrame,
+    month: str,
+    period_row=None,
+    period_label: str | None = None,
 ) -> pandas.DataFrame:
     """
     The site's results for the month (from the saved site results) next to
     the same results for the day shown (computed from the assessed day with
-    the same rules). Day verdicts use the same minimums, so most are "not
+    the same rules), and optionally for a whole period first (period_row:
+    the site's pooled results over several months). Day verdicts use the same minimums, so most are "not
     assessable" on a single day; the counts are what matter there.
     """
     from vv_vw_joint.lib.summaries import site_results
@@ -539,15 +616,16 @@ def site_summary(
     if isinstance(month_row, pandas.DataFrame):
         month_row = month_row.iloc[0] if len(month_row) else pandas.Series(dtype=object)
     day_label = str(day_row.get("day", "day"))
-    rows = [
-        {
-            "section": section,
-            "measure": label,
-            month: _summary_value(month_row, column, kind),
-            day_label: _summary_value(day_row, column, kind),
-        }
-        for section, label, column, kind in SITE_SUMMARY_ROWS
-    ]
+    if isinstance(period_row, pandas.DataFrame):
+        period_row = period_row.iloc[0] if len(period_row) else None
+    rows = []
+    for section, label, column, kind in SITE_SUMMARY_ROWS:
+        row = {"section": section, "measure": label}
+        if period_row is not None:
+            row[period_label or "all months"] = _summary_value(period_row, column, kind)
+        row[month] = _summary_value(month_row, column, kind)
+        row[day_label] = _summary_value(day_row, column, kind)
+        rows.append(row)
     return pandas.DataFrame(rows).set_index(["section", "measure"])
 
 
@@ -643,7 +721,7 @@ def day_table(
             "Milestone #3 Volt-Watt limit, curve at measured V + 4% (%)": _percent(
                 assessed_day["volt_watt_milestone3_limit"], rating
             ).round(1),
-            "Milestone #3 Volt-Watt state (Hossein's GHI rule)": assessed_day[
+            "Milestone #3 Volt-Watt state (Milestone #3 GHI rule)": assessed_day[
                 "volt_watt_milestone3_state"
             ],
             # Joint

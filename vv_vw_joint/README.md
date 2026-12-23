@@ -21,8 +21,9 @@ The rules are not copied: curves, bands, zones and tolerances are imported from
 | 2 | Per-interval states and flags, one month from the local store; notebooks 02 and 03 | built |
 | 3 | Curtailment for one month (one bounded estimate pull, asked first); notebook 04 | built; run on January 2025 |
 | 3b | pvlib estimate pilot: orientation from power + BoM (notebook 05), estimate (06), comparison with Stage 1 (07) | 05 run on 201 pilot sites; 06 and 07 built (tested on the pilot) |
-| 3c | Whole fleet, 2024-2025: pvlib estimate for every site and month (notebook 08), assessment with pvlib_bom and stage1_ghi and pooled verdicts (notebook 09); resumable | built, tested on a few sites |
-| 4 | Sites conformant to one mode only (both directions); notebook 10 | planned |
+| 3c | Whole fleet, 2024-2025: pvlib estimate for every site and month (notebook 08), assessment with pvlib_bom and stage1_ghi and pooled verdicts (notebook 09); resumable | built and run (2024-2025) |
+| 3d | Breakdowns by site group, de-identified (notebook 10); notebook 03 over all months; new years added to a fleet run (EXTEND in 08, POOLING_PERIODS in 09) | built |
+| 4 | Sites conformant to one mode only (both directions); notebook 11 | planned |
 | 0 | Reconciling the Volt-VAr curtailment figures (read-only); notebook 00 | planned |
 | 5 | Every Solar Analytics month from Athena (asked first): a separate Athena fleet notebook, same library | planned |
 
@@ -46,8 +47,11 @@ vv_vw_joint/
                          clear-sky share, GHI); raw and floored versions registered; accuracy
     estimate_comparison.py  one month assessed once per estimate; cells, verdicts, curtailment side by side
     fleet.py             scale-up: resumable fleet fits, estimates (gate pooled over months),
-                         Stage 1 pulls and the two-year assessment (notebooks 08, 09)
-    stage1_variant.py    sensitivity: Hossein's GHI model without rules 3c and 3d (one read-only
+                         Stage 1 pulls, the assessment of every month and the pooling (notebooks 08, 09)
+    breakdowns.py        conformance and curtailment by site group, de-identified (notebook 10)
+    scenarios.py         what-if scenarios for one site (notebook 03, section 6): tolerances,
+                         voltage offset, estimate, rating, Volt-Watt counting rule x limit
+    stage1_variant.py    sensitivity: the Milestone #3 GHI model without rules 3c and 3d (one read-only
                          Athena SELECT on the Stage 1 tables; parity check against stage1_ghi)
     joint_state.py       per-interval state of each mode, cross-mode effects, flags
     summaries.py         site results (conformance frequency, required response rate), site-day table
@@ -66,6 +70,7 @@ vv_vw_joint/
     07_estimate_comparison.ipynb             Stage 1 against pvlib (and sensitivities) through the assessment
     08_fleet_estimates.ipynb                 pvlib estimate for every site and month, 2024-2025 (resumable)
     09_fleet_two_years.ipynb                 every month assessed with pvlib_bom and stage1_ghi; pooled verdicts
+    10_fleet_breakdowns.ipynb                verdicts and curtailment by install date, manufacturer, DNSP, state, ...
   tests/                 pytest, no data
   site_checks/           git-ignored: scripts that print site-level results
 ```
@@ -124,8 +129,8 @@ estimate (estimate too low).
 |---|---|
 | Volt-VAr | `not_required` (zones B, C, D, inside the band), `conformant` (zone A, inside), `nonconformant` (outside, any zone; category kept) |
 | Volt-Watt | `not_exposed`, `not_required`, `unknown`, `conformant`, `nonconformant_confirmed`, `nonconformant_measured_only` |
-| Volt-Watt, Milestone #3 (comparison only) | `not_in_scope` (V at or below 253 V), `left_out` (estimate at or below the limit), `pass`, `failure`; limit = Volt-Watt curve at the measured V + 4% of the rating; Hossein's GHI table rule |
-| Volt-Watt, required response rate with Milestone #3 tolerances (comparison) | our counting rule (failures / (failures + B1), at least 10 intervals with the estimate above the limit) on Hossein's limit; cells A1–B3 per interval in `volt_watt_milestone3_cell` |
+| Volt-Watt, Milestone #3 (comparison only) | `not_in_scope` (V at or below 253 V), `left_out` (estimate at or below the limit), `pass`, `failure`; limit = Volt-Watt curve at the measured V + 4% of the rating; the Milestone #3 GHI table rule |
+| Volt-Watt, required response rate with Milestone #3 tolerances (comparison) | our counting rule (failures / (failures + B1), at least 10 intervals with the estimate above the limit) on the Milestone #3 limit; cells A1–B3 per interval in `volt_watt_milestone3_cell` |
 
 Also per interval: the Volt-VAr category at the expected P; whether Volt-Watt
 changed the accepted Volt-VAr band; intervals where Volt-VAr would be conformant
@@ -231,7 +236,7 @@ on a site list must have a run label, so it never overwrites a whole-month run)
 and puts the Volt-Watt cells, rates, verdicts (with site-by-site agreement) and
 the energy balance side by side.
 
-Stage 1 sensitivity (`lib/stage1_variant.py`, notebook 07 section 1b): Hossein's
+Stage 1 sensitivity (`lib/stage1_variant.py`, notebook 07 section 1b): the Milestone #3
 GHI model applied with rules 1, 2, 3a, 3b but not 3c and 3d, to match the pvlib
 headline. One read-only SELECT on `structured_data_v2_flex_included` and
 `pv_ghi_norm_model_v2_flex_included` (no table written, no Stage 1 code changed);
@@ -259,8 +264,12 @@ sensitivity), `circle_reactive_power` (`measured`, `required`, `both`),
 `exclude_export_limited_sites` (`both`, `flex_export_detected`,
 `export_limit_kw`, `none`; default both), `volt_var_band_power` (`measured`,
 the agreed reading and default; or `expected`: Volt-VAr zone and band read at
-what P should be given Volt-Watt), `apply_terminal_voltage_rise`
-(AS/NZS 4777.1:2024 Cl. 3.3.3 sensitivity, off).
+what P should be given Volt-Watt), `voltage_offset`
+(`none` by default; `scaled_with_current`: measured V + `voltage_offset_at_full_output`
+x S / rating, the AS/NZS 4777.1:2024 Cl. 3.3.3 form; `constant`: measured V +
+`voltage_offset_constant`). The offset voltage is used for every test and limit
+of both modes, the requirement and curtailment (not for the trip flags); the
+assessed table keeps the measured `voltage` and adds `assessment_voltage`.
 
 ## Running the tests
 
@@ -341,3 +350,38 @@ already saved, so a run that stops resumes where it left off: observations per
 chunk x month, fits per chunk (parallel processes), estimates per month x chunk,
 the assessment per month x estimate. Files are written under a temporary name
 and renamed when complete. The site quality gate is pooled over all months.
+
+## What-if scenarios (notebook 03, section 6)
+
+`lib/scenarios.py` assesses the selected site-day, and optionally the site over
+any months, under the notebook's choices (the baseline) and under a scenario
+with some choices changed: tolerances, a voltage offset at the inverter
+terminals (`scaled_with_current` or `constant`; used for every test and limit
+and for curtailment), the estimate (source or scale), the rating, and the
+Volt-Watt counting rule (`required_response`, `milestone3_ghi`, `all_exposed`,
+`estimate_only`) on a limit (`ours`, `milestone3`). The Milestone #3 rule
+is `milestone3_ghi` on `milestone3` with no minimum. Outputs: a side-by-side
+table, the joint panel under the scenario, the intervals that changed, and the
+site's verdicts and curtailment per month and pooled. Nothing is saved. With the
+baseline choices it reproduces the saved month tables.
+
+## New data (a new year)
+
+Upstream first: the local store extended (and its site metadata), the Stage 1
+tables built for the new months, BoM partitions present. Then notebook 08 with
+the new months added to `MONTHS` and `EXTEND = True` (new sites get new
+chunks; saved pieces are kept; existing sites keep their fits unless
+`REFIT = True`; the gate is pooled again and every month registered again;
+the number of sites whose gate verdict changed is printed). Then notebook 09
+with the same `MONTHS` (only new months are assessed; `REASSESS_MONTHS` to
+redo earlier ones) and the periods to pool in `POOLING_PERIODS`; then
+notebook 10 with the period to break down.
+
+## Breakdowns (notebook 10)
+
+Pooled verdicts (notebook 09) by install period (18 Dec 2021 cut), install
+year, manufacturer, DNSP, state, cohort, inverters, DC/AC ratio, AC capacity,
+residential size. Manufacturer and DNSP appear only as the codes of the local
+key files (`CICCADA_KEY_MAPPING_DIR`: `OEM.csv`, `DNSP.csv`), through the
+shared `ami_analysis` mapping functions; values missing from a key file show
+as "unmapped", never as names.

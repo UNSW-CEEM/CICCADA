@@ -23,6 +23,17 @@ Sites are split into fixed chunks (sites.parquet), so every step processes a
 bounded number of sites at a time and the split stays the same across
 resumes.
 
+New data (a new year): run the same notebooks with the longer month list and
+extend=True. New sites get new chunks (existing chunks never change), so
+every saved piece stays valid and only the new pieces are computed: fit
+observations for the new months and new chunks, fits for the new chunks
+(existing sites keep their fits: the panel orientation does not change;
+refit=True refits chunks whose fit months changed), estimates for the new
+months and new chunks, then the gate is pooled again over all months and
+every month is registered again (minutes). gate_changes() lists the sites
+whose gate verdict changed, i.e. whose earlier months would assess slightly
+differently.
+
 The site quality gate (filter 1) is computed ONCE over all estimate months
 (pooled MAPE per site), as the pilot's caveat said it should be: the
 estimate is staged per month with filters 3a and 3b, with each site's MAPE
@@ -76,6 +87,7 @@ def fleet_sites(
     tag: str = FLEET_TAG,
     chunk_size: int = 1000,
     limit_to=None,
+    extend: bool = False,
 ) -> pandas.DataFrame:
     """
     Every site with PV circuits in any of the months (the local store's sites,
@@ -83,12 +95,18 @@ def fleet_sites(
     month run), split into fixed chunks of `chunk_size`. Made once and saved;
     later calls read it back (delete sites.parquet to redo it). limit_to: a
     site list to keep (for a test run on a few sites).
+
+    extend=True: months not in the saved run are read too, and sites not yet
+    in the table are added as NEW chunks (numbered after the last), so the
+    existing chunks, and every piece saved for them, stay as they are.
     """
     from vv_vw_joint.lib import data
 
     path = folder(tag, "sites.parquet")
-    if path.exists():
+    if path.exists() and not extend:
         return pandas.read_parquet(path)
+    if path.exists():
+        return _extend_sites(tag, months, joint_settings, chunk_size, limit_to)
     found = set()
     for month in months:
         found |= set(int(site) for site in data.local_site_list(month, joint_settings))
@@ -108,6 +126,60 @@ def fleet_sites(
             indent=2,
             default=str,
         )
+    )
+    return sites
+
+
+def run_description(tag: str = FLEET_TAG) -> dict:
+    """The saved run.json (months, chunk size, settings, extensions)."""
+    path = folder(tag) / "run.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _extend_sites(
+    tag, months, joint_settings, chunk_size, limit_to
+) -> pandas.DataFrame:
+    from vv_vw_joint.lib import data
+
+    path = folder(tag, "sites.parquet")
+    sites = pandas.read_parquet(path)
+    description = run_description(tag)
+    known_months = list(description.get("months", []))
+    new_months = [month for month in months if month not in known_months]
+    if not new_months:
+        _say("sites: no new months; the site table is unchanged")
+        return sites
+    found = set()
+    for month in new_months:
+        found |= set(int(site) for site in data.local_site_list(month, joint_settings))
+        _say(f"sites: {month} read (new month)")
+    if limit_to is not None:
+        found &= set(int(site) for site in limit_to)
+    new_sites = sorted(found - set(sites["site_id"].astype(int)))
+    size = int(description.get("chunk_size", chunk_size))
+    if new_sites:
+        first = int(sites["chunk"].max()) + 1
+        added = pandas.DataFrame({"site_id": new_sites})
+        added["chunk"] = first + numpy.arange(len(added)) // size
+        sites = pandas.concat([sites, added], ignore_index=True)
+        _write_parquet(sites, path)
+    description["months"] = known_months + new_months
+    description.setdefault("extensions", []).append(
+        {
+            "added_months": new_months,
+            "added_sites": len(new_sites),
+            "added_chunks": sorted(set(added["chunk"].astype(int)))
+            if new_sites
+            else [],
+            "date": time.strftime("%Y-%m-%d"),
+        }
+    )
+    (folder(tag) / "run.json").write_text(
+        json.dumps(description, indent=2, default=str)
+    )
+    _say(
+        f"sites: {len(new_months)} new months, {len(new_sites):,} new sites "
+        f"({sites['chunk'].nunique()} chunks in all)"
     )
     return sites
 
@@ -204,7 +276,33 @@ def fit_chunk(
     )
     _write_parquet(fitted["seasons"], fits_path(tag, chunk, "seasons"))
     _write_parquet(fitted["sites"], fits_path(tag, chunk, "sites"))
+    fits_months_path(tag, chunk).write_text(json.dumps(observation_months(tag, chunk)))
     return chunk, len(fitted["sites"]), round(time.time() - started, 1)
+
+
+def observation_months(tag: str, chunk: int) -> list[str]:
+    """The months with saved fit observations for a chunk."""
+    paths = folder(tag, "observations", f"chunk_{chunk:03d}").glob("*.parquet")
+    return sorted(path.stem for path in paths)
+
+
+def fits_months_path(tag: str, chunk: int):
+    return folder(tag, "fits", f"chunk_{chunk:03d}_months.json")
+
+
+def fitted_months(tag: str, chunk: int) -> list[str] | None:
+    """The observation months a chunk was fitted on (None if not recorded)."""
+    path = fits_months_path(tag, chunk)
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _forget_chunk_estimates(tag: str, chunk: int) -> int:
+    """Delete a chunk's staged estimates (all months), so they are staged again."""
+    removed = 0
+    for path in folder(tag, "estimates").glob(f"*/chunk_{chunk:03d}_*.parquet"):
+        path.unlink()
+        removed += 1
+    return removed
 
 
 def fit_fleet(
@@ -213,12 +311,28 @@ def fit_fleet(
     fit_settings: orientation.FitSettings = orientation.PAPER,
     cross_check: bool = True,
     workers: int = 1,
+    refit: bool = False,
 ) -> pandas.DataFrame:
     """
     Fit every chunk not yet saved, `workers` chunks at a time (separate
     processes), then combine all chunks into the fleet fit tables
     (orientation.results_paths(tag)). Returns the fleet site table.
+
+    refit=True also refits chunks whose saved fit used different observation
+    months than are saved now (e.g. after adding a year), and deletes their
+    staged estimates so those are staged again with the new fits. Default
+    False: a fitted site keeps its fit.
     """
+    if refit:
+        for chunk in chunks(sites):
+            if fits_path(tag, chunk).exists() and fitted_months(tag, chunk) != (
+                observation_months(tag, chunk)
+            ):
+                fits_path(tag, chunk).unlink()
+                removed = _forget_chunk_estimates(tag, chunk)
+                _say(
+                    f"fits: chunk {chunk} will be refitted ({removed} staged files removed)"
+                )
     pending = [chunk for chunk in chunks(sites) if not fits_path(tag, chunk).exists()]
     _say(
         f"fits: {len(pending)} of {len(chunks(sites))} chunks to fit, {workers} at a time"
@@ -428,6 +542,32 @@ def pooled_gate(
     return gate.reset_index()
 
 
+def gate_changes(tag: str, gate: pandas.DataFrame) -> pandas.DataFrame:
+    """
+    Compare the gate with the one saved by the previous call (gate.parquet),
+    then save this one. Returns the sites whose verdict changed: their earlier
+    months were assessed with the old verdict (re-assess those months to
+    update them, or report the count). Empty the first time.
+    """
+    path = folder(tag, "gate.parquet")
+    current = gate[["site_id", "passes_gate"]].copy()
+    if path.exists():
+        previous = pandas.read_parquet(path)[["site_id", "passes_gate"]]
+        merged = previous.merge(
+            current, on="site_id", how="outer", suffixes=("_before", "_now")
+        )
+        changed = merged.loc[
+            merged["passes_gate_before"].astype("boolean").fillna(False)
+            != merged["passes_gate_now"].astype("boolean").fillna(False)
+        ]
+    else:
+        changed = pandas.DataFrame(
+            columns=["site_id", "passes_gate_before", "passes_gate_now"]
+        )
+    _write_parquet(gate, path)
+    return changed.reset_index(drop=True)
+
+
 def register_estimates(
     tag: str,
     sites: pandas.DataFrame,
@@ -555,6 +695,47 @@ def pooled_runs(months, joint_settings, sources, sample=None) -> dict:
             "site_curtailment": pandas.concat(curtailment_tables, ignore_index=True),
         }
     return runs
+
+
+def pooled_paths(period: str, source: str) -> dict:
+    """Where save_pooled keeps one period's pooled tables (read by notebook 10)."""
+    folder_path = _paths.output_directory("tables")
+    stem = f"09_pooled_{period}_{source}"
+    return {
+        "site_results": folder_path / f"{stem}_site_results.parquet",
+        "site_curtailment": folder_path / f"{stem}_site_curtailment.parquet",
+    }
+
+
+def save_pooled(period: str, runs: dict) -> None:
+    """
+    Save pooled_runs' output for one period: the pooled site results, and the
+    curtailment summed per site over the period's months (energies and
+    interval counts add up).
+    """
+    for source, tables in runs.items():
+        paths = pooled_paths(period, source)
+        paths["site_results"].parent.mkdir(parents=True, exist_ok=True)
+        _write_parquet(tables["site_results"], paths["site_results"])
+        curtailment = tables["site_curtailment"]
+        numeric = [
+            column
+            for column in curtailment.select_dtypes("number").columns
+            if column != "site_id"
+        ]
+        per_site = curtailment.groupby("site_id")[numeric].sum()
+        # months with data per site, for annualised (per-year) figures
+        per_site["months_with_data"] = curtailment.groupby("site_id").size()
+        per_site = per_site.reset_index()
+        _write_parquet(per_site, paths["site_curtailment"])
+
+
+def read_pooled(period: str, source: str) -> dict:
+    """The tables save_pooled wrote for one period and estimate."""
+    return {
+        name: pandas.read_parquet(path)
+        for name, path in pooled_paths(period, source).items()
+    }
 
 
 # ---------------------------------------------------------------------------

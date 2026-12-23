@@ -5,7 +5,7 @@ Stage 1 GHI model without the two outcome-based rules: a sensitivity (notebook 0
 The Stage 1 estimate in the cache (`stage1_ghi`) is the table
 `all_uncurtailedpv_v2_flex_included`, built by
 bms_sa_review/data_calc_write/stage1_ghi_pipeline/build_all_uncurtailedpv.py
-(run_year, as notebook 01_run_stage1_pipeline ran it): Hossein's GHI model
+(run_year, as notebook 01_run_stage1_pipeline ran it): the Milestone #3 GHI model
 applied where
 
     1.  the site is in the MAPE < 50% list (mape_under50_sites_flex_included.csv)

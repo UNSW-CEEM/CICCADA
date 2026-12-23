@@ -43,7 +43,7 @@ Volt-Watt (same rules as the two-metric glossary, 5 Dec 2026):
                       not_required                  exposed, estimate at or below the ceiling
                       unknown                       exposed, no estimate, P at or below the ceiling
 
-Volt-Watt, Milestone #3 GHI table rule (comparison only; Hossein's
+Volt-Watt, Milestone #3 GHI table rule (comparison only; the Milestone #3
 `Volt-Watt-ghi.ipynb`, the INSERT that builds `conformance_voltwattghi`):
   volt_watt_milestone3_limit   Volt-Watt curve (Table 3.6) at the measured voltage
                                + 4% of the rating (no voltage tolerance)
@@ -59,7 +59,7 @@ Volt-Watt, Milestone #3 GHI table rule (comparison only; Hossein's
                                below the limit, same order; not_in_scope.
                                Used for "required response rate, Milestone #3
                                tolerances" = (A1 + A2 + A3) / (A1 + A2 + A3 + B1).
-  Uses the estimate as given (not capped at the rating), as Hossein did. His
+  Uses the estimate as given (not capped at the rating), as Milestone #3 did. His
   rating is ac_capacity_kw: identical with the default rating basis.
 
 Cross-mode:
@@ -93,7 +93,11 @@ from shared.as4777_curves import vvar_category, vvar_zone
 from shared.vvar_metrics import score_intervals
 
 from vv_vw_joint.lib import _paths  # noqa: F401  (puts bms_sa_review on sys.path)
-from vv_vw_joint.lib.joint_requirement import joint_requirement, volt_watt_cap
+from vv_vw_joint.lib.joint_requirement import (
+    joint_requirement,
+    requirement_voltage,
+    volt_watt_cap,
+)
 from vv_vw_joint.lib.settings import JointSettings
 
 VOLT_VAR_STATES = ("not_required", "conformant", "nonconformant")
@@ -105,7 +109,7 @@ VOLT_WATT_STATES = (
     "nonconformant_confirmed",
     "nonconformant_measured_only",
 )
-#: Milestone #3 Volt-Watt rule (Hossein): intervals above this measured
+#: Milestone #3 Volt-Watt rule (Milestone #3): intervals above this measured
 #: voltage, limit = curve at the measured voltage + this share of the rating.
 MILESTONE3_VOLT_WATT_START = 253.0
 MILESTONE3_ACTIVE_POWER_TOLERANCE = 0.04
@@ -148,10 +152,18 @@ def assess_intervals(
     frame = intervals.reset_index(drop=True)
     complete = frame["all_circuits_present"].to_numpy(dtype=bool)
     # An interval with a missing PV circuit is invalid: scored as missing voltage.
-    voltage = numpy.where(complete, frame["voltage"].to_numpy(dtype=float), numpy.nan)
+    measured_voltage = numpy.where(
+        complete, frame["voltage"].to_numpy(dtype=float), numpy.nan
+    )
     active_power = frame["active_power"].to_numpy(dtype=float)
     reactive_power = frame["reactive_power"].to_numpy(dtype=float)
     rating = frame["rating"].to_numpy(dtype=float)
+    # Every test and limit below uses this voltage: the measured voltage, or
+    # the estimated voltage at the inverter terminals (settings.voltage_offset).
+    voltage = requirement_voltage(
+        measured_voltage, active_power, reactive_power, rating, settings
+    )
+    settings_offset_applied = settings.with_changes(voltage_offset="none")
     estimate = (
         frame[available_power_estimate_column].to_numpy(dtype=float)
         if available_power_estimate_column
@@ -181,7 +193,7 @@ def assess_intervals(
 
     # 2. Joint requirement (limits, expected P, bands, Volt-Watt ceiling).
     requirement = joint_requirement(
-        voltage, active_power, reactive_power, rating, settings, estimate
+        voltage, active_power, reactive_power, rating, settings_offset_applied, estimate
     )
 
     # 3. Volt-VAr states.
@@ -285,7 +297,7 @@ def assess_intervals(
 
     # 5. Flags.
     trip, off, ramp = _trip_flags(
-        frame, voltage, active_power, rating, sustained_overvoltage_offset
+        frame, measured_voltage, active_power, rating, sustained_overvoltage_offset
     )
     apparent_power = numpy.hypot(active_power, reactive_power)
     with numpy.errstate(invalid="ignore"):
@@ -303,6 +315,7 @@ def assess_intervals(
 
     assessed = frame.copy()
     assessed["valid"] = valid
+    assessed["assessment_voltage"] = voltage  # = voltage unless voltage_offset is set
     assessed["volt_var_zone"] = zone
     assessed["volt_var_category"] = category
     assessed["volt_var_state"] = volt_var_state
@@ -351,6 +364,9 @@ def assess_intervals(
             "rating_basis",
             "circle_reactive_power",
             "volt_var_band_power",
+            "voltage_offset",
+            "voltage_offset_at_full_output",
+            "voltage_offset_constant",
         ):
             assessed[column] = value
     return assessed

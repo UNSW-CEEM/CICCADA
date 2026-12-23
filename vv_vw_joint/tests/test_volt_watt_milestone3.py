@@ -1,4 +1,4 @@
-"""Hossein's Volt-Watt GHI table rule (Milestone #3, comparison only), on invented intervals."""
+"""The Milestone #3 Volt-Watt GHI table rule (comparison only), on invented intervals."""
 
 import numpy
 import pandas

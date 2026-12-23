@@ -189,11 +189,24 @@ def test_volt_watt_ceiling_starts_where_expected():
     assert (not below) and above
 
 
-def test_terminal_voltage_rise_sensitivity():
-    settings = NO_TOLERANCE.with_changes(apply_terminal_voltage_rise=True)
-    voltage = requirement_voltage(250.0, 1.0, 0.0, 1.0, settings)
-    assert float(voltage) == pytest.approx(250.0 + 0.02 * 230.0)
+def test_terminal_voltage_offset_forms():
+    scaled = NO_TOLERANCE.with_changes(voltage_offset="scaled_with_current")
+    # default 4.6 V at full output (2% of 230 V); half the current -> half the rise
+    assert float(requirement_voltage(250.0, 1.0, 0.0, 1.0, scaled)) == pytest.approx(
+        254.6
+    )
+    assert float(requirement_voltage(250.0, 0.3, 0.4, 1.0, scaled)) == pytest.approx(
+        252.3
+    )
+    constant = NO_TOLERANCE.with_changes(
+        voltage_offset="constant", voltage_offset_constant=1.8
+    )
+    assert float(requirement_voltage(250.0, 0.0, 0.0, 1.0, constant)) == pytest.approx(
+        251.8
+    )
     assert float(requirement_voltage(250.0, 1.0, 0.0, 1.0, NO_TOLERANCE)) == 250.0
+    with pytest.raises(ValueError):
+        NO_TOLERANCE.with_changes(voltage_offset="sideways")
 
 
 def test_circle_never_negative():

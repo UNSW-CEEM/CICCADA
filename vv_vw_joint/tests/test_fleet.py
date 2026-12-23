@@ -102,3 +102,109 @@ def test_gate_is_pooled_over_months_and_registration_floors(outputs):
     assert floored["available_power_estimate"].tolist() == [
         3.0
     ]  # floored at measured P
+
+
+def test_bom_pull_in_batches_resumes_after_a_failed_batch(outputs, monkeypatch):
+    from vv_vw_joint.lib import irradiance
+
+    monkeypatch.setattr(
+        irradiance,
+        "cache_directory",
+        lambda year, month: outputs / f"bom_{year}_{month}",
+    )
+    monkeypatch.setattr(irradiance, "utc_partitions", lambda months: [(2025, 1)])
+    points = [(-33.0 - index / 10, 151.0) for index in range(5)]
+    queried, fail_on = [], {2}
+
+    def unload(sql, database, folder_label, chunk_rows):
+        queried.append(sql.count("latitude ="))
+        if len(queried) in fail_on:
+            raise RuntimeError("INTERNAL_ERROR_QUERY_ENGINE")
+        latitudes = [
+            float(part.split("latitude = ")[1].split(" ")[0])
+            for part in sql.split(") OR (")
+        ]
+        yield pandas.DataFrame(
+            {
+                "time": pandas.Timestamp("2025-01-01 02:00"),
+                "latitude": latitudes,
+                "longitude": 151.0,
+                **{column: 1.0 for column in irradiance.BOM_COLUMNS[3:]},
+            }
+        )
+
+    monkeypatch.setattr(estimate, "unload_chunks", unload)
+    assert [len(batch) for batch in irradiance.point_batches(points, 2)] == [2, 2, 1]
+    with pytest.raises(RuntimeError):
+        irradiance.pull_bom(["2025-01"], points, allow_athena=True, points_per_query=2)
+    assert len(irradiance.missing_points(2025, 1, points)) == 3  # first batch kept
+    assert not list((outputs / "bom_2025_1").glob("*.partial"))
+    fail_on.clear()
+    queried.clear()
+    done = irradiance.pull_bom(
+        ["2025-01"], points, allow_athena=True, points_per_query=2
+    )
+    assert queried == [2, 1] and done["rows"].sum() == 3
+    assert irradiance.missing_points(2025, 1, points) == []
+
+
+def test_extend_adds_new_sites_as_new_chunks(outputs, monkeypatch):
+    from vv_vw_joint.lib import data
+    from vv_vw_joint.lib.settings import SOLAR_ANALYTICS
+
+    listing = {"2024-01": [1, 2, 3], "2024-02": [2, 3], "2026-01": [3, 4, 5, 6]}
+    monkeypatch.setattr(data, "local_site_list", lambda month, settings: listing[month])
+    first = fleet.fleet_sites(
+        ["2024-01", "2024-02"], SOLAR_ANALYTICS, "t", chunk_size=2
+    )
+    assert first["chunk"].tolist() == [0, 0, 1]
+    again = fleet.fleet_sites(["2024-01", "2024-02", "2026-01"], SOLAR_ANALYTICS, "t")
+    assert again.equals(first)  # without extend=True nothing changes
+    extended = fleet.fleet_sites(
+        ["2024-01", "2024-02", "2026-01"], SOLAR_ANALYTICS, "t", extend=True
+    )
+    assert extended.iloc[:3].equals(first)  # existing chunks untouched
+    assert extended.iloc[3:]["site_id"].tolist() == [4, 5, 6]
+    assert extended.iloc[3:]["chunk"].tolist() == [2, 2, 3]  # same chunk size (2)
+    description = fleet.run_description("t")
+    assert description["months"][-1] == "2026-01"
+    assert description["extensions"][0]["added_sites"] == 3
+
+
+def test_refit_only_chunks_whose_months_changed(outputs, monkeypatch):
+    sites = _sites()
+    for chunk in (0, 1):
+        for path in (
+            fleet.observations_path("t", chunk, "2025-01"),
+            fleet.staged_path("t", "2025-01", chunk),
+        ):
+            fleet._write_parquet(pandas.DataFrame({"a": [1]}), path)
+        fleet._write_parquet(
+            pandas.DataFrame({"site_id": [chunk]}), fleet.fits_path("t", chunk)
+        )
+        fleet.fits_months_path("t", chunk).write_text('["2025-01"]')
+    # a new month of observations for chunk 1 only
+    fleet._write_parquet(
+        pandas.DataFrame({"a": [1]}), fleet.observations_path("t", 1, "2026-01")
+    )
+    fitted = []
+    monkeypatch.setattr(
+        fleet,
+        "fit_chunk",
+        lambda tag, chunk, *rest: fitted.append(chunk) or (chunk, 0, 0.0),
+    )
+    monkeypatch.setattr(fleet, "combine_fits", lambda tag, sites: None)
+    fleet.fit_fleet("t", sites, refit=True)
+    assert fitted == [1]
+    assert fleet.staged_path("t", "2025-01", 0).exists()
+    assert not fleet.staged_path("t", "2025-01", 1).exists()
+
+
+def test_gate_changes(outputs):
+    first = pandas.DataFrame({"site_id": [1, 2], "passes_gate": [True, True]})
+    assert fleet.gate_changes("t", first).empty
+    second = pandas.DataFrame(
+        {"site_id": [1, 2, 3], "passes_gate": [True, False, True]}
+    )
+    changed = fleet.gate_changes("t", second)
+    assert changed["site_id"].tolist() == [2, 3]

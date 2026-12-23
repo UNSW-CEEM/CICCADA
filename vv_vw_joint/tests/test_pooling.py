@@ -100,3 +100,20 @@ def test_runs_on_a_site_list_never_use_the_whole_month_name():
         pipeline.table_paths("2025-01", SOLAR_ANALYTICS, run_label="all_sites")
     with pytest.raises(ValueError, match="run_label"):
         pipeline.run_month("2025-01", SOLAR_ANALYTICS, site_ids=[1])
+
+
+def test_table_names_record_changed_tolerances():
+    from vv_vw_joint.lib import pipeline
+    from vv_vw_joint.lib.settings import SOLAR_ANALYTICS
+
+    default = pipeline.table_paths("2025-01", SOLAR_ANALYTICS, None, "pvlib_bom")[
+        "site_results"
+    ].name
+    changed = pipeline.table_paths(
+        "2025-01",
+        SOLAR_ANALYTICS.with_changes(voltage_tolerance=0.0),
+        None,
+        "pvlib_bom",
+    )["site_results"].name
+    assert "tolerances" not in default  # existing fleet tables keep their names
+    assert "_tolerances_q4_p4_v0" in changed and changed != default

@@ -39,6 +39,33 @@ def _sample_label(sample: tuple[int, int] | None, run_label: str | None = None) 
     return "all_sites" if sample is None else f"sample_{sample[0]}_{sample[1]}"
 
 
+def _tolerance_label(settings: JointSettings) -> str:
+    """
+    "" for the preset's own tolerances and zone rule; otherwise a label, so a
+    run with changed tolerances never overwrites the preset's tables.
+    """
+    from vv_vw_joint.lib.settings import PRESETS
+
+    preset = PRESETS.get(settings.data_source)
+    if preset is None:
+        return ""
+    label = ""
+    tolerances = (
+        settings.reactive_power_tolerance,
+        settings.active_power_tolerance,
+        settings.voltage_tolerance,
+    )
+    if tolerances != (
+        preset.reactive_power_tolerance,
+        preset.active_power_tolerance,
+        preset.voltage_tolerance,
+    ):
+        label += "_tolerances_q{:g}_p{:g}_v{:g}".format(*(100 * t for t in tolerances))
+    if settings.volt_var_zone_rule != preset.volt_var_zone_rule:
+        label += f"_zone_rule_{settings.volt_var_zone_rule}"
+    return label
+
+
 def table_paths(
     month: str,
     settings: JointSettings,
@@ -56,10 +83,17 @@ def table_paths(
         f"02_{month}_{settings.data_source}_{settings.rating_basis}_"
         f"{_sample_label(sample, run_label)}"
     )
+    stem += _tolerance_label(settings)
     if settings.volt_var_band_power != "measured":
         stem += f"_band_at_{settings.volt_var_band_power}_power"
     if settings.circle_reactive_power != "measured":
         stem += f"_circle_{settings.circle_reactive_power}_reactive_power"
+    if settings.voltage_offset == "scaled_with_current":
+        stem += (
+            f"_terminal_offset_{settings.voltage_offset_at_full_output:g}V_full_output"
+        )
+    elif settings.voltage_offset == "constant":
+        stem += f"_terminal_offset_{settings.voltage_offset_constant:g}V"
     if estimate_source is not None:
         stem += f"_estimate_{estimate_source}"
     return {
@@ -239,7 +273,7 @@ def pooled_site_results(
     """
     Read the saved site results of several months and combine them into one
     row per site (summaries.pool_site_results: counts added up, metrics and
-    verdicts recomputed once, as Hossein combined periods).
+    verdicts recomputed once, as Milestone #3 combined periods).
     Returns {"monthly": the months' site tables, "pooled": one row per site}.
     """
     monthly = pandas.concat(
